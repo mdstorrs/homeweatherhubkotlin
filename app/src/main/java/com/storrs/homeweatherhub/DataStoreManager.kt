@@ -3,6 +3,7 @@ package com.storrs.homeweatherhub
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
@@ -18,6 +19,31 @@ object DataStoreManager {
     private val selectedStationCoordinates = stringPreferencesKey("selected_station_coordinates")
     private val selectedStationHasPower = booleanPreferencesKey("selected_station_has_power")
     private val selectedStationSettings = stringPreferencesKey("selected_station_settings")
+    private val themeModeKey = stringPreferencesKey("theme_mode")
+    private val measurementSystemKey = intPreferencesKey("measurement_system")
+
+    data class AppSettings(
+        val themeMode: ThemeMode = ThemeMode.SYSTEM,
+        val measurementSystem: Int = 1
+    )
+
+    suspend fun saveAppSettings(context: Context, settings: AppSettings) {
+        context.dataStore.edit { preferences ->
+            preferences[themeModeKey] = settings.themeMode.name
+            preferences[measurementSystemKey] = settings.measurementSystem
+        }
+    }
+
+    suspend fun loadAppSettings(context: Context): AppSettings {
+        val preferences = context.dataStore.data.first()
+        val themeMode = preferences[themeModeKey]
+            ?.let { saved -> ThemeMode.entries.firstOrNull { it.name == saved } }
+            ?: ThemeMode.SYSTEM
+        return AppSettings(
+            themeMode = themeMode,
+            measurementSystem = preferences[measurementSystemKey] ?: 1
+        )
+    }
 
     suspend fun saveSelectedStation(context: Context, station: WeatherStation) {
         context.dataStore.edit { preferences ->

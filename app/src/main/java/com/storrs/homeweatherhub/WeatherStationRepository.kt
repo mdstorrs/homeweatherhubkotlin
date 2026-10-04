@@ -305,7 +305,7 @@ object WeatherStationRepository {
     ): StationApiResponse = withContext(Dispatchers.IO) {
         val urlBuilder = StringBuilder("$BASE_URL/$page/$pageSize/")
         if (!filter.isNullOrBlank()) {
-            urlBuilder.append(filter)
+            urlBuilder.append(encodePathSegment(filter.trim()))
         }
         val url = URL(urlBuilder.toString())
         val conn = url.openConnection() as HttpURLConnection
@@ -313,21 +313,21 @@ object WeatherStationRepository {
         conn.connectTimeout = 5000
         conn.readTimeout = 5000
         try {
-            val response = conn.inputStream.bufferedReader().readText()
-            val json = JSONObject(response)
-            val stationsJson = json.getJSONArray("stations")
+            val json = readJsonResponse(conn)
+            val stationsJson = json.optJSONArray("stations") ?: JSONArray()
             val stations = mutableListOf<WeatherStation>()
             for (i in 0 until stationsJson.length()) {
-                val s = stationsJson.getJSONObject(i)
+                val s = stationsJson.optJSONObject(i) ?: continue
                 stations.add(parseStation(s))
             }
+            // The API reports success = false with "No Data" for an empty search, which is not an error here.
             StationApiResponse(
                 stations = stations,
                 totalCount = json.optInt("totalCount", stations.size),
                 totalPages = json.optInt("totalPages", 1),
-                success = json.optBoolean("success", true),
-                message = json.optString("message"),
-                error = json.optString("error")
+                success = json.optBoolean("success", true) || stations.isEmpty() && json.optText("error") == null,
+                message = json.optText("message"),
+                error = json.optText("error")
             )
         } catch (e: Exception) {
             StationApiResponse(
@@ -336,7 +336,7 @@ object WeatherStationRepository {
                 totalPages = 0,
                 success = false,
                 message = null,
-                error = e.message
+                error = friendlyError(e)
             )
         } finally {
             conn.disconnect()
@@ -350,8 +350,7 @@ object WeatherStationRepository {
         conn.connectTimeout = 5000
         conn.readTimeout = 5000
         try {
-            val response = conn.inputStream.bufferedReader().readText()
-            val json = JSONObject(response)
+            val json = readJsonResponse(conn)
 
             val station = when {
                 json.has("stations") -> {
@@ -379,15 +378,15 @@ object WeatherStationRepository {
             StationDetailsApiResponse(
                 station = station,
                 success = json.optBoolean("success", station != null),
-                message = json.optString("message"),
-                error = json.optString("error")
+                message = json.optText("message"),
+                error = json.optText("error")
             )
         } catch (e: Exception) {
             StationDetailsApiResponse(
                 station = null,
                 success = false,
                 message = null,
-                error = e.message
+                error = friendlyError(e)
             )
         } finally {
             conn.disconnect()
@@ -404,31 +403,30 @@ object WeatherStationRepository {
         conn.connectTimeout = 5000
         conn.readTimeout = 5000
         try {
-            val response = conn.inputStream.bufferedReader().readText()
-            val json = JSONObject(response)
+            val json = readJsonResponse(conn)
             val success = json.optBoolean("success", true)
             val weather = if (success) {
                 CurrentWeather(
-                    serverTime = json.optString("serverTime"),
-                    lastUpdated = json.optString("lastUpdated"),
-                    tempOutside = json.optString("tempOutside"),
-                    tempInside = json.optString("tempInside"),
-                    humidityOutside = json.optString("humidityOutside"),
-                    humidityInside = json.optString("humidityInside"),
-                    pressure = json.optString("pressure"),
+                    serverTime = json.optText("serverTime").orEmpty(),
+                    lastUpdated = json.optText("lastUpdated").orEmpty(),
+                    tempOutside = json.optText("tempOutside").orEmpty(),
+                    tempInside = json.optText("tempInside").orEmpty(),
+                    humidityOutside = json.optText("humidityOutside").orEmpty(),
+                    humidityInside = json.optText("humidityInside").orEmpty(),
+                    pressure = json.optText("pressure").orEmpty(),
                     uvIndex = json.optInt("uvIndex"),
-                    rainRate = json.optString("rainRate"),
-                    rainAccumulation = json.optString("rainAccumulation"),
+                    rainRate = json.optText("rainRate").orEmpty(),
+                    rainAccumulation = json.optText("rainAccumulation").orEmpty(),
                     windDirAngle = json.optInt("windDirAngle"),
-                    windDirection = json.optString("windDirection"),
-                    windSpeed = json.optString("windSpeed"),
-                    windGust = json.optString("windGust"),
-                    tempFeel = json.optString("tempFeel"),
+                    windDirection = json.optText("windDirection").orEmpty(),
+                    windSpeed = json.optText("windSpeed").orEmpty(),
+                    windGust = json.optText("windGust").orEmpty(),
+                    tempFeel = json.optText("tempFeel").orEmpty(),
                     wsid = json.optInt("wsid"),
-                    wsName = json.optString("wsName"),
+                    wsName = json.optText("wsName").orEmpty(),
                     type = json.optInt("type"),
                     measurement = json.optInt("measurement"),
-                    measurementSymbol = json.optString("measurementSymbol")
+                    measurementSymbol = json.optText("measurementSymbol").orEmpty()
                 )
             } else {
                 null
@@ -436,15 +434,15 @@ object WeatherStationRepository {
             CurrentWeatherApiResponse(
                 weather = weather,
                 success = success,
-                message = json.optString("message"),
-                error = json.optString("error")
+                message = json.optText("message"),
+                error = json.optText("error")
             )
         } catch (e: Exception) {
             CurrentWeatherApiResponse(
                 weather = null,
                 success = false,
                 message = null,
-                error = e.message
+                error = friendlyError(e)
             )
         } finally {
             conn.disconnect()
@@ -463,35 +461,34 @@ object WeatherStationRepository {
         conn.connectTimeout = 60000
         conn.readTimeout = 60000
         try {
-            val response = conn.inputStream.bufferedReader().readText()
-            val json = JSONObject(response)
+            val json = readJsonResponse(conn)
             val success = json.optBoolean("success", true)
             val report = if (success) {
                 HistoryReport(
-                    startDate = json.optString("startDate"),
-                    endDate = json.optString("endDate"),
-                    outsideTemperatureMin = json.optString("outsideTemperatureMin"),
-                    outsideTemperatureMax = json.optString("outsideTemperatureMax"),
-                    insideTemperatureMin = json.optString("insideTemperatureMin"),
-                    insideTemperatureMax = json.optString("insideTemperatureMax"),
-                    totalRain = json.optString("totalRain"),
-                    rainRateMax = json.optString("rainRateMax"),
-                    windSpeedMax = json.optString("windSpeedMax"),
-                    windGustMax = json.optString("windGustMax"),
+                    startDate = json.optText("startDate").orEmpty(),
+                    endDate = json.optText("endDate").orEmpty(),
+                    outsideTemperatureMin = json.optText("outsideTemperatureMin").orEmpty(),
+                    outsideTemperatureMax = json.optText("outsideTemperatureMax").orEmpty(),
+                    insideTemperatureMin = json.optText("insideTemperatureMin").orEmpty(),
+                    insideTemperatureMax = json.optText("insideTemperatureMax").orEmpty(),
+                    totalRain = json.optText("totalRain").orEmpty(),
+                    rainRateMax = json.optText("rainRateMax").orEmpty(),
+                    windSpeedMax = json.optText("windSpeedMax").orEmpty(),
+                    windGustMax = json.optText("windGustMax").orEmpty(),
                     windDirectionAngleAvg = json.optInt("windDirectionAngleAvg"),
-                    windDirectionAvg = json.optString("windDirectionAvg"),
-                    outsideHumidityMax = json.optString("outsideHumidityMax"),
-                    outsideHumidityMin = json.optString("outsideHumidityMin"),
-                    insideHumidityMax = json.optString("insideHumidityMax"),
-                    insideHumidityMin = json.optString("insideHumidityMin"),
-                    pressureMin = json.optString("pressureMin"),
-                    pressureMax = json.optString("pressureMax"),
+                    windDirectionAvg = json.optText("windDirectionAvg").orEmpty(),
+                    outsideHumidityMax = json.optText("outsideHumidityMax").orEmpty(),
+                    outsideHumidityMin = json.optText("outsideHumidityMin").orEmpty(),
+                    insideHumidityMax = json.optText("insideHumidityMax").orEmpty(),
+                    insideHumidityMin = json.optText("insideHumidityMin").orEmpty(),
+                    pressureMin = json.optText("pressureMin").orEmpty(),
+                    pressureMax = json.optText("pressureMax").orEmpty(),
                     uvIndexMax = json.optInt("uvIndexMax"),
                     wsid = json.optInt("wsid"),
-                    wsName = json.optString("wsName"),
+                    wsName = json.optText("wsName").orEmpty(),
                     type = json.optInt("type"),
                     measurement = json.optInt("measurement"),
-                    measurementSymbol = json.optString("measurementSymbol")
+                    measurementSymbol = json.optText("measurementSymbol").orEmpty()
                 )
             } else {
                 null
@@ -499,15 +496,15 @@ object WeatherStationRepository {
             HistoryApiResponse(
                 report = report,
                 success = success,
-                message = json.optString("message"),
-                error = json.optString("error")
+                message = json.optText("message"),
+                error = json.optText("error")
             )
         } catch (e: Exception) {
             HistoryApiResponse(
                 report = null,
                 success = false,
                 message = null,
-                error = e.message
+                error = friendlyError(e)
             )
         } finally {
             conn.disconnect()
@@ -547,14 +544,14 @@ object WeatherStationRepository {
             val responseJson = parseJsonObject(responseText)
             ActionApiResponse(
                 success = responseJson?.optBoolean("success", conn.responseCode in 200..299) ?: (conn.responseCode in 200..299),
-                message = responseJson?.optString("message"),
-                error = responseJson?.optString("error")
+                message = responseJson?.optText("message"),
+                error = responseJson?.optText("error")
             )
         } catch (e: Exception) {
             ActionApiResponse(
                 success = false,
                 message = null,
-                error = e.message
+                error = friendlyError(e)
             )
         } finally {
             conn.disconnect()
@@ -606,14 +603,14 @@ object WeatherStationRepository {
             val responseJson = parseJsonObject(responseText)
             ActionApiResponse(
                 success = responseJson?.optBoolean("success", conn.responseCode in 200..299) ?: (conn.responseCode in 200..299),
-                message = responseJson?.optString("message"),
-                error = responseJson?.optString("error")
+                message = responseJson?.optText("message"),
+                error = responseJson?.optText("error")
             )
         } catch (e: Exception) {
             ActionApiResponse(
                 success = false,
                 message = null,
-                error = e.message
+                error = friendlyError(e)
             )
         } finally {
             conn.disconnect()
@@ -667,34 +664,60 @@ object WeatherStationRepository {
         val country: String
     )
 
+    // The API formats addresses as "Suburb State, Country" (see Reports.GetAllStations / ParseAddress),
+    // so this must split the same way or every save from the app moves the state into the suburb.
+    // Multi-word states can't round-trip until the API returns suburb/state/country separately.
     private fun parseLocationParts(address: String?): LocationParts {
         if (address.isNullOrBlank()) {
             return LocationParts("", "", "")
         }
 
-        val parts = address.split(',').map { it.trim() }.filter { it.isNotBlank() }
-        if (parts.size >= 3) {
-            return LocationParts(
-                suburb = parts[0],
-                state = parts[1],
-                country = parts.drop(2).joinToString(", ")
-            )
-        }
+        val commaParts = address.split(',', limit = 2).map { it.trim() }
+        val country = commaParts.getOrNull(1).orEmpty()
+        val words = commaParts[0].split(' ').filter { it.isNotBlank() }
 
-        if (parts.size == 2) {
-            return LocationParts(
-                suburb = parts[0],
+        return when {
+            words.size >= 2 -> LocationParts(
+                suburb = words.dropLast(1).joinToString(" "),
+                state = words.last(),
+                country = country
+            )
+            else -> LocationParts(
+                suburb = words.firstOrNull().orEmpty(),
                 state = "",
-                country = parts[1]
+                country = country
             )
         }
-
-        return LocationParts(
-            suburb = parts.firstOrNull().orEmpty(),
-            state = "",
-            country = ""
-        )
     }
+
+    private fun JSONObject.optText(name: String): String? {
+        // optString returns "null" for JSON null and "" for missing values; treat both as absent.
+        if (isNull(name)) return null
+        return optString(name).takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    private class HttpStatusException(val code: Int) : java.io.IOException("HTTP $code")
+
+    private fun readJsonResponse(conn: HttpURLConnection): JSONObject {
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            throw HttpStatusException(code)
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        return JSONObject(body)
+    }
+
+    private fun friendlyError(e: Exception): String = when (e) {
+        is java.net.UnknownHostException -> "No internet connection."
+        is SocketTimeoutException -> "The server took too long to respond. Please try again."
+        is java.net.ConnectException -> "Unable to connect to the server. Please try again."
+        is HttpStatusException -> "The server returned an error (HTTP ${e.code}). Please try again later."
+        is org.json.JSONException -> "The server sent an unexpected response."
+        else -> "Unable to load data. Please try again."
+    }
+
+    private fun encodePathSegment(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     private fun parseJsonObject(raw: String): JSONObject? {
         if (raw.isBlank()) return null

@@ -65,108 +65,117 @@ fun HistoryScreen(
     val valueColor = MaterialTheme.colorScheme.onSurfaceVariant
     val headerColor = MaterialTheme.colorScheme.tertiary
     Box(modifier = modifier.fillMaxSize().pullRefresh(refreshState, enabled = canSwipeRefresh)) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        // The period controls are always shown, so the user can move to another range after an error.
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            item {
+                HistoryHeaderCard(
+                    dateRangeLabel = dateRangeLabel,
+                    headerColor = headerColor
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
             when {
-                isLoading && report == null -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                report == null && isLoading -> item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         CircularProgressIndicator()
                     }
                 }
-                error != null -> {
-                    Text(
-                        text = error,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                report == null -> {
-                    Text(text = "No history data available.")
-                }
-                else -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        item {
-                            HistoryHeaderCard(
-                                title = report.wsName,
-                                dateRangeLabel = dateRangeLabel,
-                                headerColor = headerColor
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        item {
-                            SectionMinMaxCard(
-                                title = "TEMPS",
-                                rows = listOf(
-                                    Triple("OUTSIDE", withTempSymbol(report.outsideTemperatureMin, report.measurementSymbol), withTempSymbol(report.outsideTemperatureMax, report.measurementSymbol)),
-                                    Triple("INSIDE", withTempSymbol(report.insideTemperatureMin, report.measurementSymbol), withTempSymbol(report.insideTemperatureMax, report.measurementSymbol))
-                                ),
-                                valueColor = valueColor,
-                                headerColor = headerColor
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        item {
-                            SectionMinMaxCard(
-                                title = "RAIN",
-                                rows = listOf(
-                                    Triple("ACCUM.", "", report.totalRain),
-                                    Triple("RATE", "", report.rainRateMax)
-                                ),
-                                minLabel = "",
-                                maxLabel = "Max",
-                                valueColor = valueColor,
-                                headerColor = headerColor
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        item {
-                            SectionMinMaxCard(
-                                title = "WIND",
-                                rows = listOf(
-                                    Triple("MAX. SPEED", "", report.windSpeedMax),
-                                    Triple("MAX. GUSTS", "", report.windGustMax),
-                                    Triple("AVG. DIRECTION", "", report.windDirectionAvg)
-                                ),
-                                minLabel = "",
-                                maxLabel = "Max",
-                                valueColor = valueColor,
-                                headerColor = headerColor
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        item {
-                            SectionMinMaxCard(
-                                title = "HUMIDITY",
-                                rows = listOf(
-                                    Triple("OUTSIDE", report.outsideHumidityMin, report.outsideHumidityMax),
-                                    Triple("INSIDE", report.insideHumidityMin, report.insideHumidityMax)
-                                ),
-                                valueColor = valueColor,
-                                headerColor = headerColor
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        item {
-                            SectionMinMaxCard(
-                                title = "MISC",
-                                rows = listOf(
-                                    Triple("PRESSURE", report.pressureMin, report.pressureMax),
-                                    Triple("UV INDEX", "-", report.uvIndexMax.toString())
-                                ),
-                                valueColor = valueColor,
-                                headerColor = headerColor
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                        }
-                        item {
-                            HistoryControlsRow(
-                                period = period,
-                                nextEnabled = nextEnabled,
-                                onPrev = onPrev,
-                                onNext = onNext,
-                                onPeriodChange = onPeriodChange
-                            )
+                report == null -> item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = error ?: "No history data available.",
+                            color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(onClick = onRefresh) {
+                            Text("Retry")
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
+                else -> {
+                    item {
+                        SectionMinMaxCard(
+                            title = "TEMPS",
+                            rows = listOf(
+                                Triple("OUTSIDE", withTempSymbol(report.outsideTemperatureMin, report.measurementSymbol), withTempSymbol(report.outsideTemperatureMax, report.measurementSymbol)),
+                                Triple("INSIDE", withTempSymbol(report.insideTemperatureMin, report.measurementSymbol), withTempSymbol(report.insideTemperatureMax, report.measurementSymbol))
+                            ),
+                            valueColor = valueColor,
+                            headerColor = headerColor
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                    item {
+                        SectionMinMaxCard(
+                            title = "RAIN",
+                            rows = listOf(
+                                Triple("ACCUM.", "", report.totalRain),
+                                Triple("RATE", "", report.rainRateMax)
+                            ),
+                            minLabel = "",
+                            maxLabel = "Max",
+                            valueColor = valueColor,
+                            headerColor = headerColor
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                    item {
+                        SectionMinMaxCard(
+                            title = "WIND",
+                            rows = listOf(
+                                Triple("MAX. SPEED", "", report.windSpeedMax),
+                                Triple("MAX. GUSTS", "", report.windGustMax),
+                                Triple("AVG. DIRECTION", "", report.windDirectionAvg)
+                            ),
+                            minLabel = "",
+                            maxLabel = "Max",
+                            valueColor = valueColor,
+                            headerColor = headerColor
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                    item {
+                        SectionMinMaxCard(
+                            title = "HUMIDITY",
+                            rows = listOf(
+                                Triple("OUTSIDE", report.outsideHumidityMin, report.outsideHumidityMax),
+                                Triple("INSIDE", report.insideHumidityMin, report.insideHumidityMax)
+                            ),
+                            valueColor = valueColor,
+                            headerColor = headerColor
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                    item {
+                        SectionMinMaxCard(
+                            title = "MISC",
+                            rows = listOf(
+                                Triple("PRESSURE", report.pressureMin, report.pressureMax),
+                                Triple("UV INDEX", "-", report.uvIndexMax.toString())
+                            ),
+                            valueColor = valueColor,
+                            headerColor = headerColor
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                }
+            }
+            item {
+                HistoryControlsRow(
+                    period = period,
+                    nextEnabled = nextEnabled,
+                    onPrev = onPrev,
+                    onNext = onNext,
+                    onPeriodChange = onPeriodChange
+                )
             }
         }
         PullRefreshIndicator(
@@ -178,7 +187,7 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun HistoryHeaderCard(title: String, dateRangeLabel: String, headerColor: Color) {
+private fun HistoryHeaderCard(dateRangeLabel: String, headerColor: Color) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)

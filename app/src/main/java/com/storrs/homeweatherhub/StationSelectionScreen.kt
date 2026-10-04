@@ -17,7 +17,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 @Composable
 fun StationSelectionScreen(
-    stations: List<WeatherStation>,
     onStationSelected: (WeatherStation) -> Unit,
     stationListUiState: StationListUiState,
     onSearch: (String) -> Unit,
@@ -43,7 +42,11 @@ fun StationSelectionScreen(
             keyboardActions = KeyboardActions(onSearch = { keyboardController?.hide() })
         )
         Spacer(modifier = Modifier.height(8.dp))
-        if (stationListUiState.isLoading) {
+        // Keep the current results visible while a new search loads, so the list doesn't flicker as you type.
+        if (stationListUiState.isLoading && stationListUiState.stations.isNotEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        if (stationListUiState.isLoading && stationListUiState.stations.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -51,6 +54,12 @@ fun StationSelectionScreen(
             Text(
                 text = stationListUiState.error,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(8.dp)
+            )
+            Button(onClick = { onSearch(searchText) }) { Text("Retry") }
+        } else if (stationListUiState.stations.isEmpty()) {
+            Text(
+                text = if (searchText.isBlank()) "No stations found." else "No stations match \"$searchText\".",
                 modifier = Modifier.padding(8.dp)
             )
         } else {

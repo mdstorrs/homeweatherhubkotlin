@@ -5,11 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.Period
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,7 +55,6 @@ enum class WeatherTab { CURRENT, HISTORY, POWER_USAGE }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 data class WeatherStationUiState(
-    val stations: List<WeatherStation> = emptyList(),
     val selectedStation: WeatherStation? = null,
     val isStationListOpen: Boolean = false,
     val currentWeather: CurrentWeather? = null,
@@ -228,6 +228,14 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
     private val labelDateFormatter = DateTimeFormatter.ofLocalizedDate(FormatStyle.SHORT)
     private var stationDetailsLoading = false
 
+    // Only the latest request of each kind may update the UI; starting a new one cancels the old one
+    // so a slow response can't overwrite newer data.
+    private var currentWeatherJob: Job? = null
+    private var historyJob: Job? = null
+    private var stationsJob: Job? = null
+    private var searchJob: Job? = null
+    private var lastCurrentWeatherLoadMillis = 0L
+
     private val _uiState = MutableStateFlow(WeatherStationUiState())
     val uiState: StateFlow<WeatherStationUiState> = _uiState.asStateFlow()
 
@@ -236,12 +244,17 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
 
     init {
         restoreSelectedStation()
-        loadStations()
     }
 
     private fun restoreSelectedStation() {
         viewModelScope.launch {
             val context = getApplication<Application>().applicationContext
+            val appSettings = DataStoreManager.loadAppSettings(context)
+            _uiState.value = _uiState.value.copy(
+                themeMode = appSettings.themeMode,
+                measurementSystem = appSettings.measurementSystem
+            )
+
             val savedStation = DataStoreManager.loadSelectedStation(context)
             if (savedStation == null) {
                 _uiState.value = _uiState.value.copy(isStationListOpen = true)
@@ -259,23 +272,16 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun loadStations() {
-        viewModelScope.launch {
-            // TODO: Fetch from API
-            _uiState.value = _uiState.value.copy(
-                stations = listOf(
-                    WeatherStation("1", "Home"),
-                    WeatherStation("2", "Cottage")
-                )
-            )
-        }
-    }
-
     fun selectStation(station: WeatherStation) {
+        // Clear the previous station's data so it is never shown under the new station's name.
         _uiState.value = _uiState.value.copy(
             selectedStation = station,
             isStationListOpen = false,
             selectedTab = sanitizeTabSelection(_uiState.value.selectedTab, station),
+            currentWeather = null,
+            currentWeatherError = null,
+            historyReport = null,
+            historyError = null,
             froniusPower = PowerDeviceUiState(),
             goodWePower = PowerDeviceUiState(),
             zappiPower = PowerDeviceUiState()
@@ -293,6 +299,23 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         val state = _stationListUiState.value
         if (state.stations.isEmpty() && !state.isLoading) {
             loadStationsPage(page = state.page, filter = state.filter)
+        }
+    }
+
+    // Only possible when a station is already selected; otherwise there is nothing to go back to.
+    fun closeStationList() {
+        if (_uiState.value.selectedStation == null) return
+        searchJob?.cancel()
+        _uiState.value = _uiState.value.copy(isStationListOpen = false)
+    }
+
+    // Called when the app returns to the foreground: refresh current conditions if they are old.
+    fun refreshIfStale() {
+        val station = _uiState.value.selectedStation ?: return
+        if (_uiState.value.isStationListOpen || _uiState.value.currentWeatherLoading) return
+        val ageMillis = System.currentTimeMillis() - lastCurrentWeatherLoadMillis
+        if (ageMillis >= STALE_AFTER_MILLIS) {
+            loadCurrentWeather(station)
         }
     }
 
@@ -323,20 +346,25 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun applySettings(themeMode: ThemeMode, measurementSystem: Int) {
+        val measurementChanged = measurementSystem != _uiState.value.measurementSystem
         _uiState.value = _uiState.value.copy(
             themeMode = themeMode,
             measurementSystem = measurementSystem,
             isSettingsOpen = false
         )
+        viewModelScope.launch {
+            val context = getApplication<Application>().applicationContext
+            DataStoreManager.saveAppSettings(
+                context,
+                DataStoreManager.AppSettings(themeMode = themeMode, measurementSystem = measurementSystem)
+            )
+        }
+
+        // Only the units affect the data; a theme change needs no reload.
+        if (!measurementChanged) return
         val station = _uiState.value.selectedStation ?: return
         loadCurrentWeather(station)
         loadHistory(station, _uiState.value.historyPeriod, _uiState.value.historyStartDate)
-        // TODO: Persist settings to DataStore
-    }
-
-    fun setTheme(theme: ThemeMode) {
-        _uiState.value = _uiState.value.copy(themeMode = theme)
-        // TODO: Save theme to DataStore
     }
 
     fun selectTab(tab: WeatherTab) {
@@ -490,7 +518,8 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
     fun refreshHistory() {
         val state = _uiState.value
         val station = state.selectedStation ?: return
-        loadHistory(station, state.historyPeriod, state.historyStartDate)
+        // Same range: keep showing the current report while it refreshes.
+        loadHistory(station, state.historyPeriod, state.historyStartDate, keepExisting = true)
     }
 
     private fun loadCurrentWeather(station: WeatherStation) {
@@ -505,22 +534,24 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         }
         val measurement = _uiState.value.measurementSystem
         _uiState.value = _uiState.value.copy(currentWeatherLoading = true, currentWeatherError = null)
-        viewModelScope.launch {
+        currentWeatherJob?.cancel()
+        currentWeatherJob = viewModelScope.launch {
             val result = WeatherStationRepository.fetchCurrentWeather(
                 stationId = stationId,
                 measurement = measurement
             )
             if (result.success && result.weather != null) {
+                lastCurrentWeatherLoadMillis = System.currentTimeMillis()
                 _uiState.value = _uiState.value.copy(
                     currentWeather = result.weather,
                     currentWeatherLoading = false,
                     currentWeatherError = null
                 )
             } else {
+                // Keep the last good reading on screen; the error is shown alongside it.
                 _uiState.value = _uiState.value.copy(
-                    currentWeather = null,
                     currentWeatherLoading = false,
-                    currentWeatherError = result.error ?: result.message ?: "Unknown error"
+                    currentWeatherError = result.error ?: result.message ?: "Unable to load current weather"
                 )
             }
         }
@@ -528,7 +559,8 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
 
     fun loadStationsPage(page: Int = 1, filter: String = "") {
         _stationListUiState.value = _stationListUiState.value.copy(isLoading = true, error = null)
-        viewModelScope.launch {
+        stationsJob?.cancel()
+        stationsJob = viewModelScope.launch {
             val result = WeatherStationRepository.fetchStations(page = page, pageSize = 5, filter = if (filter.isBlank()) null else filter)
             if (result.success) {
                 _stationListUiState.value = _stationListUiState.value.copy(
@@ -542,14 +574,19 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             } else {
                 _stationListUiState.value = _stationListUiState.value.copy(
                     isLoading = false,
-                    error = result.error ?: result.message ?: "Unknown error"
+                    error = result.error ?: result.message ?: "Unable to load stations"
                 )
             }
         }
     }
 
+    // Waits for a pause in typing so each keystroke doesn't send a request.
     fun searchStations(filter: String) {
-        loadStationsPage(page = 1, filter = filter)
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MILLIS)
+            loadStationsPage(page = 1, filter = filter)
+        }
     }
 
     fun nextPage() {
@@ -566,20 +603,39 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    private fun loadHistory(station: WeatherStation, period: HistoryPeriod, startDate: LocalDate) {
+    private fun loadHistory(
+        station: WeatherStation,
+        period: HistoryPeriod,
+        startDate: LocalDate,
+        keepExisting: Boolean = false
+    ) {
+        // Label and NEXT state come from the requested range, so they are correct immediately
+        // (tapping NEXT quickly can't move past today while a request is in flight).
+        val rangeLabel = buildHistoryRangeLabel(period, startDate)
+        val nextEnabled = isNextEnabled(period, startDate)
+
         val stationId = station.id.toIntOrNull()
         if (stationId == null) {
             _uiState.value = _uiState.value.copy(
                 historyReport = null,
                 historyLoading = false,
-                historyError = "Invalid station id"
+                historyError = "Invalid station id",
+                historyDateRangeLabel = rangeLabel,
+                historyNextEnabled = nextEnabled
             )
             return
         }
-        _uiState.value = _uiState.value.copy(historyLoading = true, historyError = null)
+        _uiState.value = _uiState.value.copy(
+            historyReport = if (keepExisting) _uiState.value.historyReport else null,
+            historyLoading = true,
+            historyError = null,
+            historyDateRangeLabel = rangeLabel,
+            historyNextEnabled = nextEnabled
+        )
         val measurement = _uiState.value.measurementSystem
         val startDateParam = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE)
-        viewModelScope.launch {
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
             val result = WeatherStationRepository.fetchHistory(
                 stationId = stationId,
                 period = period.apiValue,
@@ -587,20 +643,16 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
                 measurement = measurement
             )
             if (result.success && result.report != null) {
-                val rangeLabel = buildHistoryRangeLabel(result.report.startDate, result.report.endDate, period, startDate)
                 _uiState.value = _uiState.value.copy(
                     historyReport = result.report,
                     historyLoading = false,
-                    historyError = null,
-                    historyDateRangeLabel = rangeLabel,
-                    historyNextEnabled = isNextEnabled(period, startDate)
+                    historyError = null
                 )
             } else {
                 _uiState.value = _uiState.value.copy(
                     historyReport = null,
                     historyLoading = false,
-                    historyError = result.error ?: result.message ?: "Unknown error",
-                    historyNextEnabled = isNextEnabled(period, startDate)
+                    historyError = result.error ?: result.message ?: "Unable to load history"
                 )
             }
         }
@@ -629,67 +681,26 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         return endDate.isBefore(today)
     }
 
-    private fun buildHistoryRangeLabel(startDate: String, endDate: String, period: HistoryPeriod, requestedStart: LocalDate? = null): String {
-        if (period == HistoryPeriod.DAY) {
-            val day = requestedStart ?: parseHistoryDate(startDate) ?: return ""
-            val today = LocalDate.now()
-            return when (day) {
+    private fun buildHistoryRangeLabel(period: HistoryPeriod, start: LocalDate): String {
+        val today = LocalDate.now()
+        return when (period) {
+            HistoryPeriod.DAY -> when (start) {
                 today -> "Today"
                 today.minusDays(1) -> "Yesterday"
-                else -> day.format(labelDateFormatter)
+                else -> start.format(labelDateFormatter)
             }
-        }
-
-        if (period == HistoryPeriod.WEEK) {
-            val weekStart = requestedStart ?: parseHistoryDate(startDate) ?: return ""
-            val today = LocalDate.now()
-            val thisWeekMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
-            val lastWeekMonday = thisWeekMonday.minusWeeks(1)
-            return when (weekStart) {
-                thisWeekMonday -> "This Week (Mon-Sun)"
-                lastWeekMonday -> "Last Week (Mon-Sun)"
-                else -> {
-                    val start = parseDateLabel(startDate)
-                    val end = parseDateLabel(endDate)
-                    if (start.isNotBlank() && end.isNotBlank()) "$start to $end" else ""
+            HistoryPeriod.WEEK -> {
+                val thisWeekMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                when (start) {
+                    thisWeekMonday -> "This Week (Mon-Sun)"
+                    thisWeekMonday.minusWeeks(1) -> "Last Week (Mon-Sun)"
+                    else -> "${start.format(labelDateFormatter)} to ${start.plusDays(6).format(labelDateFormatter)}"
                 }
             }
+            HistoryPeriod.MONTH -> start.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+            HistoryPeriod.YEAR -> start.year.toString()
+            HistoryPeriod.ALL -> "All"
         }
-
-        if (period == HistoryPeriod.MONTH) {
-            val date = requestedStart ?: parseHistoryDate(startDate) ?: return ""
-            return date.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
-        }
-
-        if (period == HistoryPeriod.YEAR) {
-            val date = requestedStart ?: parseHistoryDate(startDate) ?: return ""
-            return date.year.toString()
-        }
-
-        if (period == HistoryPeriod.ALL) {
-            return "All"
-        }
-
-        val start = parseDateLabel(startDate)
-        val end = parseDateLabel(endDate)
-        return if (start.isNotBlank() && end.isNotBlank()) "$start to $end" else ""
-    }
-
-    private fun parseHistoryDate(value: String): LocalDate? {
-        return try {
-            LocalDateTime.parse(value).toLocalDate()
-        } catch (e: Exception) {
-            try {
-                LocalDate.parse(value)
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-
-    private fun parseDateLabel(value: String): String {
-        val date = parseHistoryDate(value) ?: return value
-        return date.format(labelDateFormatter)
     }
 
     private fun sanitizeTabSelection(selectedTab: WeatherTab, station: WeatherStation?): WeatherTab {
@@ -916,5 +927,10 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
                 stationDetailsLoading = false
             }
         }
+    }
+
+    private companion object {
+        const val STALE_AFTER_MILLIS = 60_000L
+        const val SEARCH_DEBOUNCE_MILLIS = 400L
     }
 }

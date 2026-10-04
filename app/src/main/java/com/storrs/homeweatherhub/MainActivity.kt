@@ -2,8 +2,10 @@ package com.storrs.homeweatherhub
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -21,16 +24,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.storrs.homeweatherhub.ui.theme.HomeWeatherHubTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: WeatherStationViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val viewModel: WeatherStationViewModel = viewModel()
             val uiState by viewModel.uiState.collectAsState()
             HomeWeatherHubTheme(themeMode = uiState.themeMode) {
                 MainScaffold(
@@ -44,11 +47,18 @@ class MainActivity : ComponentActivity() {
                     onStationSettingsDismiss = viewModel::closeStationSettings,
                     onStationSettingsSave = viewModel::saveStationSettings,
                     onOpenStationList = viewModel::openStationList,
+                    onCloseStationList = viewModel::closeStationList,
                     onTabSelected = viewModel::selectTab,
                     onExit = { finish() }
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Coming back after a while (e.g. hours in the background) should not show old readings.
+        viewModel.refreshIfStale()
     }
 }
 
@@ -65,6 +75,7 @@ fun MainScaffold(
     onStationSettingsDismiss: () -> Unit,
     onStationSettingsSave: (String, String, String, String, Boolean, List<StationSetting>) -> Unit,
     onOpenStationList: () -> Unit,
+    onCloseStationList: () -> Unit,
     onTabSelected: (WeatherTab) -> Unit,
     onExit: () -> Unit
 ) {
@@ -72,6 +83,19 @@ fun MainScaffold(
     val scope = rememberCoroutineScope()
     val stationListUiState by viewModel.stationListUiState.collectAsState()
     var isAboutOpen by remember { mutableStateOf(false) }
+    val canCloseStationList = uiState.isStationListOpen && uiState.selectedStation != null
+
+    // Back closes whatever is on top instead of exiting the app.
+    BackHandler(
+        enabled = drawerState.isOpen || uiState.isSettingsOpen || uiState.isStationSettingsOpen || canCloseStationList
+    ) {
+        when {
+            uiState.isStationSettingsOpen -> if (!uiState.stationSettingsSaving) onStationSettingsDismiss()
+            uiState.isSettingsOpen -> onSettingsDismiss()
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            canCloseStationList -> onCloseStationList()
+        }
+    }
 
     if (isAboutOpen) {
         AboutDialog(onDismiss = { isAboutOpen = false })
@@ -116,8 +140,14 @@ fun MainScaffold(
                                     Text(titleText)
                                 },
                                 navigationIcon = {
-                                    IconButton(onClick = onOpenStationList) {
-                                        Icon(Icons.Filled.Search, contentDescription = "Select Station")
+                                    if (canCloseStationList) {
+                                        IconButton(onClick = onCloseStationList) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Close search")
+                                        }
+                                    } else {
+                                        IconButton(onClick = onOpenStationList) {
+                                            Icon(Icons.Filled.Search, contentDescription = "Select Station")
+                                        }
                                     }
                                 },
                                 actions = {
@@ -130,7 +160,6 @@ fun MainScaffold(
                         content = { padding ->
                             if (uiState.selectedStation == null || uiState.isStationListOpen) {
                                 StationSelectionScreen(
-                                    stations = stationListUiState.stations,
                                     onStationSelected = onStationSelected,
                                     stationListUiState = stationListUiState,
                                     onSearch = viewModel::searchStations,

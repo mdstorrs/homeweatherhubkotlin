@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,6 +29,7 @@ import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.material.pullrefresh.pullRefresh
 import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material.ExperimentalMaterialApi
+import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -54,29 +56,40 @@ fun CurrentWeatherScreen(
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
 
             when {
-                isLoading -> {
+                weather == null && isLoading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                 }
-                error != null -> {
-                    Text(
-                        text = error,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
                 weather == null -> {
-                    Text(text = "No current weather data available.")
+                    // Pull-to-refresh needs content to pull, so offer an explicit retry here.
+                    MessageWithRetry(
+                        message = error ?: "No current weather data available.",
+                        isError = error != null,
+                        onRetry = onRefresh
+                    )
                 }
                 else -> {
                     val tempSuffix = if (weather.measurementSymbol.isNotBlank()) " ${weather.measurementSymbol}" else ""
                     val formattedLastUpdated = formatLocalDateTime(weather.lastUpdated)
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        if (error != null) {
+                            // A refresh failed: keep showing the last good reading with the error above it.
+                            item {
+                                Text(
+                                    text = error,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                                )
+                            }
+                        }
                         item {
                             CurrentConditionsCard(
-                                tempOutside = "${weather.tempOutside}$tempSuffix",
+                                tempOutside = weather.tempOutside,
                                 humidityOutside = weather.humidityOutside,
                                 lastUpdated = formattedLastUpdated,
+                                offlineWarning = stationOfflineWarning(weather),
                                 measurementSymbol = weather.measurementSymbol,
                                 valueColor = valueColor,
                                 headerColor = headerColor
@@ -142,6 +155,7 @@ private fun CurrentConditionsCard(
     tempOutside: String,
     humidityOutside: String,
     lastUpdated: String,
+    offlineWarning: String?,
     measurementSymbol: String,
     valueColor: Color,
     headerColor: Color
@@ -165,6 +179,15 @@ private fun CurrentConditionsCard(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 textAlign = TextAlign.Center
             )
+            if (offlineWarning != null) {
+                Text(
+                    text = offlineWarning,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    textAlign = TextAlign.Center
+                )
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -242,16 +265,56 @@ private fun KeyValueRow(label: String, value: String, valueColor: Color) {
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(text = label, style = MaterialTheme.typography.bodyMedium, color = valueColor)
-        Text(text = value, style = MaterialTheme.typography.bodyMedium, color = valueColor)
+        Text(text = value.ifBlank { "–" }, style = MaterialTheme.typography.bodyMedium, color = valueColor)
     }
 }
 
+@Composable
+private fun MessageWithRetry(message: String, isError: Boolean, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = message,
+            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Button(onClick = onRetry) {
+            Text("Retry")
+        }
+    }
+}
+
+// Stations can go offline for hours or days. Both times come from the server's clock,
+// so comparing them avoids any phone/server time zone difference.
+private val OfflineThreshold: Duration = Duration.ofMinutes(10)
+
+private fun stationOfflineWarning(weather: CurrentWeather): String? {
+    val serverTime = parseLocalDateTime(weather.serverTime) ?: return null
+    val lastUpdated = parseLocalDateTime(weather.lastUpdated) ?: return null
+    val gap = Duration.between(lastUpdated, serverTime)
+    if (gap < OfflineThreshold) return null
+
+    val days = gap.toDays()
+    val hours = gap.toHours() % 24
+    val minutes = gap.toMinutes() % 60
+    val age = when {
+        days > 0 -> "${days}d ${hours}h"
+        hours > 0 -> "${hours}h ${minutes}m"
+        else -> "${minutes}m"
+    }
+    return "Station offline – no data for $age"
+}
+
+private fun parseLocalDateTime(raw: String): LocalDateTime? =
+    if (raw.isBlank()) null else runCatching { LocalDateTime.parse(raw) }.getOrNull()
+
 private fun formatLocalDateTime(raw: String): String {
-    if (raw.isBlank()) return raw
-    return runCatching {
-        val parsed = LocalDateTime.parse(raw)
-        val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
-            .withLocale(Locale.getDefault())
-        parsed.format(formatter)
-    }.getOrDefault(raw)
+    val parsed = parseLocalDateTime(raw) ?: return raw
+    val formatter = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
+        .withLocale(Locale.getDefault())
+    return parsed.format(formatter)
 }
