@@ -206,7 +206,13 @@ fun MainScaffold(
                                             onPrev = viewModel::historyPrev,
                                             onNext = viewModel::historyNext,
                                             onPeriodChange = viewModel::setHistoryPeriod,
-                                            onRefresh = viewModel::refreshHistory
+                                            onRefresh = viewModel::refreshHistory,
+                                            chartReport = uiState.chartReport,
+                                            chartLoading = uiState.chartLoading,
+                                            chartError = uiState.chartError,
+                                            compareEnabled = uiState.historyCompare,
+                                            compareChartReport = uiState.compareChartReport,
+                                            onCompareChange = viewModel::setHistoryCompare
                                         )
                                     }
                                 }

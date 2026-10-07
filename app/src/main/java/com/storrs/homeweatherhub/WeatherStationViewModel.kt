@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.Period
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -67,6 +68,12 @@ data class WeatherStationUiState(
     val historyStartDate: LocalDate = LocalDate.now(),
     val historyDateRangeLabel: String = "",
     val historyNextEnabled: Boolean = false,
+    val chartReport: ChartReport? = null,
+    val chartLoading: Boolean = false,
+    val chartError: String? = null,
+    // Same period one year earlier, drawn over the main chart when compare is on.
+    val historyCompare: Boolean = false,
+    val compareChartReport: ChartReport? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val selectedTab: WeatherTab = WeatherTab.CURRENT,
     val measurementSystem: Int = 1,
@@ -112,6 +119,41 @@ data class HistoryReport(
     val measurementSymbol: String
 )
 
+data class ChartUnits(
+    val temperature: String,
+    val rain: String,
+    val rainRate: String,
+    val wind: String,
+    val pressure: String
+)
+
+// One bucket from the /Chart API: an hour (Day, Week), a day (Month, Year) or a month (All).
+// Null values mean the station had no valid readings for that field in the bucket.
+data class ChartPoint(
+    val time: LocalDateTime,
+    val isSummary: Boolean,
+    val tempOutMin: Double?,
+    val tempOutMax: Double?,
+    val tempOutAvg: Double?,
+    val tempInAvg: Double?,
+    val humidityOutAvg: Double?,
+    val pressureAvg: Double?,
+    val rain: Double?,
+    val rainRateMax: Double?,
+    val windSpeedAvg: Double?,
+    val windGustMax: Double?,
+    val windDirectionAvg: Double?,
+    val uvMax: Double?
+)
+
+data class ChartReport(
+    val granularity: String,
+    val units: ChartUnits,
+    val startDate: LocalDateTime,
+    val endDate: LocalDateTime,
+    val points: List<ChartPoint>
+)
+
 enum class HistoryPeriod(val apiValue: Int, val label: String, val step: Period) {
     DAY(1, "Day", Period.ofDays(1)),
     WEEK(2, "Week", Period.ofWeeks(1)),
@@ -128,6 +170,8 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
     // so a slow response can't overwrite newer data.
     private var currentWeatherJob: Job? = null
     private var historyJob: Job? = null
+    private var chartJob: Job? = null
+    private var compareChartJob: Job? = null
     private var stationsJob: Job? = null
     private var searchJob: Job? = null
     private var lastCurrentWeatherLoadMillis = 0L
@@ -148,7 +192,8 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             val appSettings = DataStoreManager.loadAppSettings(context)
             _uiState.value = _uiState.value.copy(
                 themeMode = appSettings.themeMode,
-                measurementSystem = appSettings.measurementSystem
+                measurementSystem = appSettings.measurementSystem,
+                historyCompare = appSettings.historyCompare
             )
 
             val savedStation = DataStoreManager.loadSelectedStation(context)
@@ -175,7 +220,10 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             currentWeather = null,
             currentWeatherError = null,
             historyReport = null,
-            historyError = null
+            historyError = null,
+            chartReport = null,
+            chartError = null,
+            compareChartReport = null
         )
         viewModelScope.launch {
             val context = getApplication<Application>().applicationContext
@@ -482,10 +530,16 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
                 historyLoading = false,
                 historyError = "Invalid station id",
                 historyDateRangeLabel = rangeLabel,
-                historyNextEnabled = nextEnabled
+                historyNextEnabled = nextEnabled,
+                chartReport = null,
+                chartLoading = false,
+                chartError = null,
+                compareChartReport = null
             )
             return
         }
+        loadChart(stationId, period, startDate, keepExisting)
+        loadCompareChart(stationId, period, startDate, keepExisting)
         _uiState.value = _uiState.value.copy(
             historyReport = if (keepExisting) _uiState.value.historyReport else null,
             historyLoading = true,
@@ -516,6 +570,70 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
                     historyError = result.error ?: result.message ?: "Unable to load history"
                 )
             }
+        }
+    }
+
+    fun setHistoryCompare(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(historyCompare = enabled)
+        viewModelScope.launch {
+            val context = getApplication<Application>().applicationContext
+            DataStoreManager.saveHistoryCompare(context, enabled)
+        }
+        val state = _uiState.value
+        val stationId = state.selectedStation?.id?.toIntOrNull() ?: return
+        loadCompareChart(stationId, state.historyPeriod, state.historyStartDate, keepExisting = false)
+    }
+
+    private fun loadChart(stationId: Int, period: HistoryPeriod, startDate: LocalDate, keepExisting: Boolean) {
+        val measurement = _uiState.value.measurementSystem
+        _uiState.value = _uiState.value.copy(
+            chartReport = if (keepExisting) _uiState.value.chartReport else null,
+            chartLoading = true,
+            chartError = null
+        )
+        chartJob?.cancel()
+        chartJob = viewModelScope.launch {
+            val result = WeatherStationRepository.fetchChart(
+                stationId = stationId,
+                period = period.apiValue,
+                startDate = startDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                measurement = measurement
+            )
+            _uiState.value = if (result.success && result.report != null) {
+                _uiState.value.copy(chartReport = result.report, chartLoading = false, chartError = null)
+            } else {
+                _uiState.value.copy(
+                    chartReport = null,
+                    chartLoading = false,
+                    chartError = result.error ?: result.message ?: "Unable to load chart"
+                )
+            }
+        }
+    }
+
+    // Loads the same period one year earlier. The API snaps the date to the start of its period
+    // (e.g. the Monday of the week), so this-year and last-year buckets line up by position.
+    private fun loadCompareChart(stationId: Int, period: HistoryPeriod, startDate: LocalDate, keepExisting: Boolean) {
+        compareChartJob?.cancel()
+        if (!_uiState.value.historyCompare || period == HistoryPeriod.ALL) {
+            _uiState.value = _uiState.value.copy(compareChartReport = null)
+            return
+        }
+        if (!keepExisting) {
+            _uiState.value = _uiState.value.copy(compareChartReport = null)
+        }
+        val measurement = _uiState.value.measurementSystem
+        compareChartJob = viewModelScope.launch {
+            val result = WeatherStationRepository.fetchChart(
+                stationId = stationId,
+                period = period.apiValue,
+                startDate = startDate.minusYears(1).format(DateTimeFormatter.ISO_LOCAL_DATE),
+                measurement = measurement
+            )
+            // A failed or empty comparison just leaves that series off the chart.
+            _uiState.value = _uiState.value.copy(
+                compareChartReport = if (result.success) result.report else null
+            )
         }
     }
 

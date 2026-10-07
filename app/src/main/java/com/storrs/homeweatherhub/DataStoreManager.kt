@@ -21,11 +21,20 @@ object DataStoreManager {
     private val selectedStationSettings = stringPreferencesKey("selected_station_settings")
     private val themeModeKey = stringPreferencesKey("theme_mode")
     private val measurementSystemKey = intPreferencesKey("measurement_system")
+    private val historyCompareKey = booleanPreferencesKey("history_compare_last_year")
 
     data class AppSettings(
         val themeMode: ThemeMode = ThemeMode.SYSTEM,
-        val measurementSystem: Int = 1
+        val measurementSystem: Int = 1,
+        val historyCompare: Boolean = false
     )
+
+    // Saved separately from saveAppSettings so changing theme or units never resets it.
+    suspend fun saveHistoryCompare(context: Context, enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[historyCompareKey] = enabled
+        }
+    }
 
     suspend fun saveAppSettings(context: Context, settings: AppSettings) {
         context.dataStore.edit { preferences ->
@@ -41,7 +50,8 @@ object DataStoreManager {
             ?: ThemeMode.SYSTEM
         return AppSettings(
             themeMode = themeMode,
-            measurementSystem = preferences[measurementSystemKey] ?: 1
+            measurementSystem = preferences[measurementSystemKey] ?: 1,
+            historyCompare = preferences[historyCompareKey] ?: false
         )
     }
 

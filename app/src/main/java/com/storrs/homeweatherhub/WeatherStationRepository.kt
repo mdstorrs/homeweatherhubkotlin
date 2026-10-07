@@ -34,6 +34,13 @@ data class HistoryApiResponse(
     val error: String?
 )
 
+data class ChartApiResponse(
+    val report: ChartReport?,
+    val success: Boolean,
+    val message: String?,
+    val error: String?
+)
+
 data class ActionApiResponse(
     val success: Boolean,
     val message: String?,
@@ -52,6 +59,7 @@ object WeatherStationRepository {
     private const val BASE_URL = "https://api.homeweatherhub.com/Stations"
     private const val CURRENT_URL = "https://api.homeweatherhub.com/Current"
     private const val HISTORY_URL = "https://api.homeweatherhub.com/History"
+    private const val CHART_URL = "https://api.homeweatherhub.com/Chart"
 
     suspend fun fetchStations(
         page: Int = 1,
@@ -266,6 +274,83 @@ object WeatherStationRepository {
         }
     }
 
+    // Hourly (Day, Week), daily (Month, Year) or monthly (All) points from the hourly rollups.
+    suspend fun fetchChart(
+        stationId: Int,
+        period: Int,
+        startDate: String,
+        measurement: Int = 1
+    ): ChartApiResponse = withContext(Dispatchers.IO) {
+        val url = URL("$CHART_URL/$stationId/$period/$startDate/$measurement/")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 60000
+        conn.readTimeout = 60000
+        try {
+            val json = readJsonResponse(conn)
+            val success = json.optBoolean("success", true)
+            // Without a start date the points can't be placed on the axis, so treat it as a failure.
+            val chartStart = parseChartTime(json.optText("startDate"))
+            val report = if (success && chartStart != null) {
+                val unitsJson = json.optJSONObject("units") ?: JSONObject()
+                val pointsJson = json.optJSONArray("points") ?: JSONArray()
+                val points = mutableListOf<ChartPoint>()
+                for (i in 0 until pointsJson.length()) {
+                    val p = pointsJson.optJSONObject(i) ?: continue
+                    val time = parseChartTime(p.optText("time")) ?: continue
+                    points.add(
+                        ChartPoint(
+                            time = time,
+                            isSummary = p.optBoolean("isSummary", false),
+                            tempOutMin = p.optDoubleOrNull("tempOutMin"),
+                            tempOutMax = p.optDoubleOrNull("tempOutMax"),
+                            tempOutAvg = p.optDoubleOrNull("tempOutAvg"),
+                            tempInAvg = p.optDoubleOrNull("tempInAvg"),
+                            humidityOutAvg = p.optDoubleOrNull("humidityOutAvg"),
+                            pressureAvg = p.optDoubleOrNull("pressureAvg"),
+                            rain = p.optDoubleOrNull("rain"),
+                            rainRateMax = p.optDoubleOrNull("rainRateMax"),
+                            windSpeedAvg = p.optDoubleOrNull("windSpeedAvg"),
+                            windGustMax = p.optDoubleOrNull("windGustMax"),
+                            windDirectionAvg = p.optDoubleOrNull("windDirectionAvg"),
+                            uvMax = p.optDoubleOrNull("uvMax")
+                        )
+                    )
+                }
+                ChartReport(
+                    granularity = json.optText("granularity") ?: "hour",
+                    units = ChartUnits(
+                        temperature = unitsJson.optText("temperature").orEmpty(),
+                        rain = unitsJson.optText("rain").orEmpty(),
+                        rainRate = unitsJson.optText("rainRate").orEmpty(),
+                        wind = unitsJson.optText("wind").orEmpty(),
+                        pressure = unitsJson.optText("pressure").orEmpty()
+                    ),
+                    startDate = chartStart,
+                    endDate = parseChartTime(json.optText("endDate")) ?: chartStart,
+                    points = points.sortedBy { it.time }
+                )
+            } else {
+                null
+            }
+            ChartApiResponse(
+                report = report,
+                success = success && report != null,
+                message = json.optText("message"),
+                error = json.optText("error")
+            )
+        } catch (e: Exception) {
+            ChartApiResponse(
+                report = null,
+                success = false,
+                message = null,
+                error = friendlyError(e)
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun updateStation(station: WeatherStation): ActionApiResponse = withContext(Dispatchers.IO) {
         val conn = URL(BASE_URL).openConnection() as HttpURLConnection
         conn.requestMethod = "PUT"
@@ -449,6 +534,22 @@ object WeatherStationRepository {
         // optString returns "null" for JSON null and "" for missing values; treat both as absent.
         if (isNull(name)) return null
         return optString(name).takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    // optDouble turns JSON null into NaN; keep "no reading" as null instead.
+    private fun JSONObject.optDoubleOrNull(name: String): Double? {
+        if (!has(name) || isNull(name)) return null
+        return optDouble(name).takeIf { !it.isNaN() }
+    }
+
+    // Chart times are station-local with no offset, e.g. "2026-09-28T00:00:00".
+    private fun parseChartTime(value: String?): java.time.LocalDateTime? {
+        if (value.isNullOrBlank()) return null
+        return try {
+            java.time.LocalDateTime.parse(value.take(19))
+        } catch (_: java.time.format.DateTimeParseException) {
+            null
+        }
     }
 
     private class HttpStatusException(val code: Int) : java.io.IOException("HTTP $code")

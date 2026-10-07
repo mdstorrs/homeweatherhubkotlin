@@ -21,6 +21,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -55,8 +56,23 @@ fun HistoryScreen(
     onNext: () -> Unit,
     onPeriodChange: (HistoryPeriod) -> Unit,
     onRefresh: () -> Unit,
+    chartReport: ChartReport?,
+    chartLoading: Boolean,
+    chartError: String?,
+    compareEnabled: Boolean,
+    compareChartReport: ChartReport?,
+    onCompareChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val chart: @Composable (HistoryChartKind) -> Unit = { kind ->
+        HistoryChart(
+            kind = kind,
+            chart = chartReport,
+            compare = if (compareEnabled) compareChartReport else null,
+            isLoading = chartLoading,
+            error = chartError
+        )
+    }
     val canSwipeRefresh = report != null
     val refreshState = rememberPullRefreshState(
         refreshing = isLoading && canSwipeRefresh,
@@ -109,7 +125,8 @@ fun HistoryScreen(
                                 Triple("INSIDE", withTempSymbol(report.insideTemperatureMin, report.measurementSymbol), withTempSymbol(report.insideTemperatureMax, report.measurementSymbol))
                             ),
                             valueColor = valueColor,
-                            headerColor = headerColor
+                            headerColor = headerColor,
+                            chart = { chart(HistoryChartKind.TEMPERATURE) }
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -123,7 +140,8 @@ fun HistoryScreen(
                             minLabel = "",
                             maxLabel = "Max",
                             valueColor = valueColor,
-                            headerColor = headerColor
+                            headerColor = headerColor,
+                            chart = { chart(HistoryChartKind.RAIN) }
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -138,7 +156,8 @@ fun HistoryScreen(
                             minLabel = "",
                             maxLabel = "Max",
                             valueColor = valueColor,
-                            headerColor = headerColor
+                            headerColor = headerColor,
+                            chart = { chart(HistoryChartKind.WIND) }
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -150,7 +169,8 @@ fun HistoryScreen(
                                 Triple("INSIDE", report.insideHumidityMin, report.insideHumidityMax)
                             ),
                             valueColor = valueColor,
-                            headerColor = headerColor
+                            headerColor = headerColor,
+                            chart = { chart(HistoryChartKind.HUMIDITY) }
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -162,7 +182,8 @@ fun HistoryScreen(
                                 Triple("UV INDEX", "-", report.uvIndexMax.toString())
                             ),
                             valueColor = valueColor,
-                            headerColor = headerColor
+                            headerColor = headerColor,
+                            chart = { chart(HistoryChartKind.PRESSURE) }
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -176,6 +197,20 @@ fun HistoryScreen(
                     onNext = onNext,
                     onPeriodChange = onPeriodChange
                 )
+                if (period != HistoryPeriod.ALL) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Compare with last year",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = valueColor
+                        )
+                        Switch(checked = compareEnabled, onCheckedChange = onCompareChange)
+                    }
+                }
             }
         }
         PullRefreshIndicator(
@@ -213,7 +248,8 @@ private fun SectionMinMaxCard(
     minLabel: String = "Min",
     maxLabel: String = "Max",
     valueColor: Color,
-    headerColor: Color
+    headerColor: Color,
+    chart: (@Composable () -> Unit)? = null
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -256,6 +292,7 @@ private fun SectionMinMaxCard(
             rows.forEach { row ->
                 MinMaxRow(label = row.first, min = row.second, max = row.third, minLabel = minLabel, maxLabel = maxLabel, valueColor = valueColor)
             }
+            chart?.invoke()
         }
     }
 }
