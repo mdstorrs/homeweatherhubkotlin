@@ -168,13 +168,7 @@ fun MainScaffold(
                                     modifier = Modifier.padding(padding)
                                 )
                             } else {
-                                val visibleTabs = buildList {
-                                    add(WeatherTab.CURRENT)
-                                    add(WeatherTab.HISTORY)
-                                    if (uiState.selectedStation.hasPower) {
-                                        add(WeatherTab.POWER_USAGE)
-                                    }
-                                }
+                                val visibleTabs = WeatherTab.entries
                                 val selectedTabIndex = visibleTabs.indexOf(uiState.selectedTab).coerceAtLeast(0)
 
                                 Column(modifier = Modifier.padding(padding)) {
@@ -188,7 +182,6 @@ fun MainScaffold(
                                                         when (tab) {
                                                             WeatherTab.CURRENT -> "Current"
                                                             WeatherTab.HISTORY -> "History"
-                                                            WeatherTab.POWER_USAGE -> "Power Usage"
                                                         }
                                                     )
                                                 }
@@ -214,13 +207,6 @@ fun MainScaffold(
                                             onNext = viewModel::historyNext,
                                             onPeriodChange = viewModel::setHistoryPeriod,
                                             onRefresh = viewModel::refreshHistory
-                                        )
-                                        WeatherTab.POWER_USAGE -> PowerUsageScreen(
-                                            station = uiState.selectedStation,
-                                            froniusState = uiState.froniusPower,
-                                            goodWeState = uiState.goodWePower,
-                                            zappiState = uiState.zappiPower,
-                                            onRefresh = viewModel::refreshPowerUsage
                                         )
                                     }
                                 }
