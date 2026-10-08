@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -59,6 +60,8 @@ enum class HistoryChartKind { TEMPERATURE, RAIN, WIND, HUMIDITY, PRESSURE }
 private val ChartHeight = 170.dp
 private val YAxisWidth = 40.dp
 private val XAxisHeight = 18.dp
+private val CompareColorLight = Color(0xFFE65100)
+private val CompareColorDark = Color(0xFFFFB74D)
 
 // --- Chart content -------------------------------------------------------------------------------
 
@@ -100,7 +103,10 @@ private fun ChartMessage(text: String) {
 @Composable
 private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, compare: ChartReport?) {
     val mainColor = MaterialTheme.colorScheme.primary
-    val compareColor = MaterialTheme.colorScheme.secondary
+    // A fixed orange rather than a theme colour: wallpaper-based theme colours are often too close
+    // to primary to tell the two years apart. Lighter in dark mode so it stays readable.
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val compareColor = if (isDark) CompareColorDark else CompareColorLight
     val axis = remember(chart) { buildChartAxis(chart) }
     // Comparing All with itself makes no sense; the API never returns it, but guard anyway.
     val compareReport = compare?.takeIf { chart.granularity != "month" }
