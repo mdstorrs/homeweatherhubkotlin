@@ -182,6 +182,7 @@ fun MainScaffold(
                                                         when (tab) {
                                                             WeatherTab.CURRENT -> "Current"
                                                             WeatherTab.HISTORY -> "History"
+                                                            WeatherTab.CHARTS -> "Charts"
                                                         }
                                                     )
                                                 }
@@ -206,13 +207,22 @@ fun MainScaffold(
                                             onPrev = viewModel::historyPrev,
                                             onNext = viewModel::historyNext,
                                             onPeriodChange = viewModel::setHistoryPeriod,
-                                            onRefresh = viewModel::refreshHistory,
+                                            onRefresh = viewModel::refreshHistory
+                                        )
+                                        WeatherTab.CHARTS -> ChartsScreen(
                                             chartReport = uiState.chartReport,
-                                            chartLoading = uiState.chartLoading,
-                                            chartError = uiState.chartError,
-                                            compareEnabled = uiState.historyCompare,
+                                            isLoading = uiState.chartLoading,
+                                            error = uiState.chartError,
+                                            dateRangeLabel = uiState.chartDateRangeLabel,
+                                            period = uiState.chartPeriod,
+                                            nextEnabled = uiState.chartNextEnabled,
+                                            compareEnabled = uiState.chartCompare,
                                             compareChartReport = uiState.compareChartReport,
-                                            onCompareChange = viewModel::setHistoryCompare
+                                            onPrev = viewModel::chartPrev,
+                                            onNext = viewModel::chartNext,
+                                            onPeriodChange = viewModel::setChartPeriod,
+                                            onCompareChange = viewModel::setChartCompare,
+                                            onRefresh = viewModel::refreshCharts
                                         )
                                     }
                                 }

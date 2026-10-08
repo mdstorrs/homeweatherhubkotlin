@@ -52,7 +52,7 @@ data class CurrentWeather(
     val measurement: Int,
     val measurementSymbol: String
 )
-enum class WeatherTab { CURRENT, HISTORY }
+enum class WeatherTab { CURRENT, HISTORY, CHARTS }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 data class WeatherStationUiState(
@@ -68,11 +68,16 @@ data class WeatherStationUiState(
     val historyStartDate: LocalDate = LocalDate.now(),
     val historyDateRangeLabel: String = "",
     val historyNextEnabled: Boolean = false,
+    // The Charts tab keeps its own period and date, separate from History.
+    val chartPeriod: HistoryPeriod = HistoryPeriod.DAY,
+    val chartStartDate: LocalDate = LocalDate.now(),
+    val chartDateRangeLabel: String = "",
+    val chartNextEnabled: Boolean = false,
     val chartReport: ChartReport? = null,
     val chartLoading: Boolean = false,
     val chartError: String? = null,
     // Same period one year earlier, drawn over the main chart when compare is on.
-    val historyCompare: Boolean = false,
+    val chartCompare: Boolean = false,
     val compareChartReport: ChartReport? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val selectedTab: WeatherTab = WeatherTab.CURRENT,
@@ -193,7 +198,7 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             _uiState.value = _uiState.value.copy(
                 themeMode = appSettings.themeMode,
                 measurementSystem = appSettings.measurementSystem,
-                historyCompare = appSettings.historyCompare
+                chartCompare = appSettings.historyCompare
             )
 
             val savedStation = DataStoreManager.loadSelectedStation(context)
@@ -231,6 +236,9 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         }
         loadCurrentWeather(station)
         loadHistory(station, _uiState.value.historyPeriod, _uiState.value.historyStartDate)
+        if (_uiState.value.selectedTab == WeatherTab.CHARTS) {
+            loadCharts(station, _uiState.value.chartPeriod, _uiState.value.chartStartDate)
+        }
     }
 
     fun openStationList() {
@@ -304,6 +312,12 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         val station = _uiState.value.selectedStation ?: return
         loadCurrentWeather(station)
         loadHistory(station, _uiState.value.historyPeriod, _uiState.value.historyStartDate)
+        if (_uiState.value.selectedTab == WeatherTab.CHARTS) {
+            loadCharts(station, _uiState.value.chartPeriod, _uiState.value.chartStartDate)
+        } else {
+            // Charts load when their tab is opened; drop the old units so they reload then.
+            _uiState.value = _uiState.value.copy(chartReport = null, chartError = null, compareChartReport = null)
+        }
     }
 
     fun selectTab(tab: WeatherTab) {
@@ -320,6 +334,11 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             WeatherTab.HISTORY -> {
                 if (station != null && _uiState.value.historyReport == null && !_uiState.value.historyLoading) {
                     loadHistory(station, _uiState.value.historyPeriod, _uiState.value.historyStartDate)
+                }
+            }
+            WeatherTab.CHARTS -> {
+                if (station != null && _uiState.value.chartReport == null && !_uiState.value.chartLoading) {
+                    loadCharts(station, _uiState.value.chartPeriod, _uiState.value.chartStartDate)
                 }
             }
         }
@@ -530,16 +549,10 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
                 historyLoading = false,
                 historyError = "Invalid station id",
                 historyDateRangeLabel = rangeLabel,
-                historyNextEnabled = nextEnabled,
-                chartReport = null,
-                chartLoading = false,
-                chartError = null,
-                compareChartReport = null
+                historyNextEnabled = nextEnabled
             )
             return
         }
-        loadChart(stationId, period, startDate, keepExisting)
-        loadCompareChart(stationId, period, startDate, keepExisting)
         _uiState.value = _uiState.value.copy(
             historyReport = if (keepExisting) _uiState.value.historyReport else null,
             historyLoading = true,
@@ -573,15 +586,70 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun setHistoryCompare(enabled: Boolean) {
-        _uiState.value = _uiState.value.copy(historyCompare = enabled)
+    fun setChartPeriod(period: HistoryPeriod) {
+        val startDate = defaultStartDate(period, LocalDate.now())
+        _uiState.value = _uiState.value.copy(chartPeriod = period, chartStartDate = startDate)
+        val station = _uiState.value.selectedStation ?: return
+        loadCharts(station, period, startDate)
+    }
+
+    fun chartPrev() {
+        val state = _uiState.value
+        if (state.chartPeriod == HistoryPeriod.ALL) return
+        val newStart = state.chartStartDate.minus(state.chartPeriod.step)
+        _uiState.value = state.copy(chartStartDate = newStart)
+        val station = state.selectedStation ?: return
+        loadCharts(station, state.chartPeriod, newStart)
+    }
+
+    fun chartNext() {
+        val state = _uiState.value
+        if (!state.chartNextEnabled || state.chartPeriod == HistoryPeriod.ALL) return
+        val newStart = state.chartStartDate.plus(state.chartPeriod.step)
+        _uiState.value = state.copy(chartStartDate = newStart)
+        val station = state.selectedStation ?: return
+        loadCharts(station, state.chartPeriod, newStart)
+    }
+
+    fun refreshCharts() {
+        val state = _uiState.value
+        val station = state.selectedStation ?: return
+        loadCharts(station, state.chartPeriod, state.chartStartDate, keepExisting = true)
+    }
+
+    fun setChartCompare(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(chartCompare = enabled)
         viewModelScope.launch {
             val context = getApplication<Application>().applicationContext
             DataStoreManager.saveHistoryCompare(context, enabled)
         }
         val state = _uiState.value
         val stationId = state.selectedStation?.id?.toIntOrNull() ?: return
-        loadCompareChart(stationId, state.historyPeriod, state.historyStartDate, keepExisting = false)
+        loadCompareChart(stationId, state.chartPeriod, state.chartStartDate, keepExisting = false)
+    }
+
+    private fun loadCharts(
+        station: WeatherStation,
+        period: HistoryPeriod,
+        startDate: LocalDate,
+        keepExisting: Boolean = false
+    ) {
+        _uiState.value = _uiState.value.copy(
+            chartDateRangeLabel = buildHistoryRangeLabel(period, startDate),
+            chartNextEnabled = isNextEnabled(period, startDate)
+        )
+        val stationId = station.id.toIntOrNull()
+        if (stationId == null) {
+            _uiState.value = _uiState.value.copy(
+                chartReport = null,
+                chartLoading = false,
+                chartError = "Invalid station id",
+                compareChartReport = null
+            )
+            return
+        }
+        loadChart(stationId, period, startDate, keepExisting)
+        loadCompareChart(stationId, period, startDate, keepExisting)
     }
 
     private fun loadChart(stationId: Int, period: HistoryPeriod, startDate: LocalDate, keepExisting: Boolean) {
@@ -615,7 +683,7 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
     // (e.g. the Monday of the week), so this-year and last-year buckets line up by position.
     private fun loadCompareChart(stationId: Int, period: HistoryPeriod, startDate: LocalDate, keepExisting: Boolean) {
         compareChartJob?.cancel()
-        if (!_uiState.value.historyCompare || period == HistoryPeriod.ALL) {
+        if (!_uiState.value.chartCompare || period == HistoryPeriod.ALL) {
             _uiState.value = _uiState.value.copy(compareChartReport = null)
             return
         }

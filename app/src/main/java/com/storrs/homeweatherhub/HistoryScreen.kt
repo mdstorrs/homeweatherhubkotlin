@@ -1,7 +1,5 @@
 package com.storrs.homeweatherhub
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +21,6 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,23 +55,8 @@ fun HistoryScreen(
     onNext: () -> Unit,
     onPeriodChange: (HistoryPeriod) -> Unit,
     onRefresh: () -> Unit,
-    chartReport: ChartReport?,
-    chartLoading: Boolean,
-    chartError: String?,
-    compareEnabled: Boolean,
-    compareChartReport: ChartReport?,
-    onCompareChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val chart: @Composable (HistoryChartKind) -> Unit = { kind ->
-        HistoryChart(
-            kind = kind,
-            chart = chartReport,
-            compare = if (compareEnabled) compareChartReport else null,
-            isLoading = chartLoading,
-            error = chartError
-        )
-    }
     val canSwipeRefresh = report != null
     val refreshState = rememberPullRefreshState(
         refreshing = isLoading && canSwipeRefresh,
@@ -127,8 +109,7 @@ fun HistoryScreen(
                                 Triple("INSIDE", withTempSymbol(report.insideTemperatureMin, report.measurementSymbol), withTempSymbol(report.insideTemperatureMax, report.measurementSymbol))
                             ),
                             valueColor = valueColor,
-                            headerColor = headerColor,
-                            chart = { chart(HistoryChartKind.TEMPERATURE) }
+                            headerColor = headerColor
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -142,8 +123,7 @@ fun HistoryScreen(
                             minLabel = "",
                             maxLabel = "Max",
                             valueColor = valueColor,
-                            headerColor = headerColor,
-                            chart = { chart(HistoryChartKind.RAIN) }
+                            headerColor = headerColor
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -158,8 +138,7 @@ fun HistoryScreen(
                             minLabel = "",
                             maxLabel = "Max",
                             valueColor = valueColor,
-                            headerColor = headerColor,
-                            chart = { chart(HistoryChartKind.WIND) }
+                            headerColor = headerColor
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -171,8 +150,7 @@ fun HistoryScreen(
                                 Triple("INSIDE", report.insideHumidityMin, report.insideHumidityMax)
                             ),
                             valueColor = valueColor,
-                            headerColor = headerColor,
-                            chart = { chart(HistoryChartKind.HUMIDITY) }
+                            headerColor = headerColor
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -184,8 +162,7 @@ fun HistoryScreen(
                                 Triple("UV INDEX", "-", report.uvIndexMax.toString())
                             ),
                             valueColor = valueColor,
-                            headerColor = headerColor,
-                            chart = { chart(HistoryChartKind.PRESSURE) }
+                            headerColor = headerColor
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                     }
@@ -199,30 +176,6 @@ fun HistoryScreen(
                     onNext = onNext,
                     onPeriodChange = onPeriodChange
                 )
-                if (period != HistoryPeriod.ALL) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Compare with last year",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = valueColor
-                        )
-                        // Key for the charts: last year is drawn in this colour.
-                        if (compareEnabled) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(horizontal = 12.dp)
-                                    .weight(1f)
-                                    .height(3.dp)
-                                    .background(compareLineColor(), RoundedCornerShape(2.dp))
-                            )
-                        }
-                        Switch(checked = compareEnabled, onCheckedChange = onCompareChange)
-                    }
-                }
             }
         }
         PullRefreshIndicator(
@@ -234,7 +187,7 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun HistoryHeaderCard(dateRangeLabel: String, headerColor: Color) {
+internal fun HistoryHeaderCard(dateRangeLabel: String, headerColor: Color) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -260,8 +213,7 @@ private fun SectionMinMaxCard(
     minLabel: String = "Min",
     maxLabel: String = "Max",
     valueColor: Color,
-    headerColor: Color,
-    chart: (@Composable () -> Unit)? = null
+    headerColor: Color
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -304,7 +256,6 @@ private fun SectionMinMaxCard(
             rows.forEach { row ->
                 MinMaxRow(label = row.first, min = row.second, max = row.third, minLabel = minLabel, maxLabel = maxLabel, valueColor = valueColor)
             }
-            chart?.invoke()
         }
     }
 }
@@ -348,7 +299,7 @@ private fun MinMaxRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HistoryControlsRow(
+internal fun HistoryControlsRow(
     period: HistoryPeriod,
     nextEnabled: Boolean,
     onPrev: () -> Unit,
