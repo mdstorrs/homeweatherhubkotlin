@@ -30,7 +30,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -62,6 +61,12 @@ private val YAxisWidth = 40.dp
 private val XAxisHeight = 18.dp
 private val CompareColorLight = Color(0xFFE65100)
 private val CompareColorDark = Color(0xFFFFB74D)
+
+// Last year's line. A fixed orange rather than a theme colour: wallpaper-based theme colours are often
+// too close to primary to tell the two years apart. Lighter in dark mode so it stays readable.
+@Composable
+fun compareLineColor(): Color =
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) CompareColorDark else CompareColorLight
 
 // --- Chart content -------------------------------------------------------------------------------
 
@@ -103,10 +108,7 @@ private fun ChartMessage(text: String) {
 @Composable
 private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, compare: ChartReport?) {
     val mainColor = MaterialTheme.colorScheme.primary
-    // A fixed orange rather than a theme colour: wallpaper-based theme colours are often too close
-    // to primary to tell the two years apart. Lighter in dark mode so it stays readable.
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val compareColor = if (isDark) CompareColorDark else CompareColorLight
+    val compareColor = compareLineColor()
     val axis = remember(chart) { buildChartAxis(chart) }
     // Comparing All with itself makes no sense; the API never returns it, but guard anyway.
     val compareReport = compare?.takeIf { chart.granularity != "month" }
@@ -133,7 +135,7 @@ private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, comp
             )
             lines += LineSeries(xyOf(chart) { it.tempOutAvg }, mainColor)
             if (compareReport != null) {
-                lines += LineSeries(xyOf(compareReport) { it.tempOutAvg }, compareColor, dashed = true)
+                lines += LineSeries(xyOf(compareReport) { it.tempOutAvg }, compareColor)
                 legend += mainColor to "$mainYear avg"
                 legend += compareColor to compareLegend(compareYear, compareReport)
             } else {
@@ -146,7 +148,7 @@ private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, comp
                 val mainTotal = cumulative(chart) { it.rain }
                 val compareTotal = cumulative(compareReport) { it.rain }
                 lines += LineSeries(mainTotal, mainColor, connectGaps = true)
-                lines += LineSeries(compareTotal, compareColor, dashed = true, connectGaps = true)
+                lines += LineSeries(compareTotal, compareColor, connectGaps = true)
                 legend += mainColor to "$mainYear ${formatValue(mainTotal.lastOrNull()?.y?.toDouble() ?: 0.0, 1)} ${units.rain}"
                 legend += compareColor to if (compareReport.points.isEmpty()) {
                     "$compareYear no data"
@@ -166,7 +168,7 @@ private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, comp
         HistoryChartKind.HUMIDITY -> {
             lines += LineSeries(xyOf(chart) { it.humidityOutAvg }, mainColor)
             if (compareReport != null) {
-                lines += LineSeries(xyOf(compareReport) { it.humidityOutAvg }, compareColor, dashed = true)
+                lines += LineSeries(xyOf(compareReport) { it.humidityOutAvg }, compareColor)
                 legend += mainColor to mainYear
                 legend += compareColor to compareLegend(compareYear, compareReport)
             }
@@ -174,7 +176,7 @@ private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, comp
         HistoryChartKind.PRESSURE -> {
             lines += LineSeries(xyOf(chart) { it.pressureAvg }, mainColor)
             if (compareReport != null) {
-                lines += LineSeries(xyOf(compareReport) { it.pressureAvg }, compareColor, dashed = true)
+                lines += LineSeries(xyOf(compareReport) { it.pressureAvg }, compareColor)
                 legend += mainColor to mainYear
                 legend += compareColor to compareLegend(compareYear, compareReport)
             }
@@ -388,7 +390,6 @@ private data class BandXY(val x: Float, val low: Float, val high: Float)
 private class LineSeries(
     val points: List<ChartXY>,
     val color: Color,
-    val dashed: Boolean = false,
     val width: Dp = 2.dp,
     // Running totals stay continuous; everything else breaks where the station was offline.
     val connectGaps: Boolean = false
@@ -548,12 +549,7 @@ private fun SimpleChart(
                             style = Stroke(
                                 width = strokeWidth,
                                 cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                                pathEffect = if (line.dashed) {
-                                    PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
-                                } else {
-                                    null
-                                }
+                                join = StrokeJoin.Round
                             )
                         )
                     }

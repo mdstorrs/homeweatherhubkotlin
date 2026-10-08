@@ -1,5 +1,7 @@
 package com.storrs.homeweatherhub
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -208,6 +210,16 @@ fun HistoryScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = valueColor
                         )
+                        // Key for the charts: last year is drawn in this colour.
+                        if (compareEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 12.dp)
+                                    .weight(1f)
+                                    .height(3.dp)
+                                    .background(compareLineColor(), RoundedCornerShape(2.dp))
+                            )
+                        }
                         Switch(checked = compareEnabled, onCheckedChange = onCompareChange)
                     }
                 }
