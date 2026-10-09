@@ -5,6 +5,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -54,29 +57,55 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-enum class HistoryChartKind { TEMPERATURE, RAIN, WIND, HUMIDITY, PRESSURE }
+enum class HistoryChartKind { TEMPERATURE, RAIN, RAIN_TOTAL, WIND, HUMIDITY, PRESSURE }
+
+// How many previous years can be compared at once. More than six bars per bucket gets too thin on a phone.
+const val MaxCompareYears = 5
 
 private val ChartHeight = 170.dp
 private val YAxisWidth = 40.dp
 private val XAxisHeight = 18.dp
-private val CompareColorLight = Color(0xFFE65100)
-private val CompareColorDark = Color(0xFFFFB74D)
 
-// Last year's line. A fixed orange rather than a theme colour: wallpaper-based theme colours are often
-// too close to primary to tell the two years apart. Lighter in dark mode so it stays readable.
+// Previous years: fixed colours rather than theme colours, because wallpaper-based theme colours are
+// often too close to each other to tell years apart. Lighter versions for dark mode.
+private val YearColorsLight = listOf(
+    Color(0xFFE65100), // orange
+    Color(0xFF00897B), // teal
+    Color(0xFFAD1457), // magenta
+    Color(0xFF2E7D32), // green
+    Color(0xFF6D4C41)  // brown
+)
+private val YearColorsDark = listOf(
+    Color(0xFFFFB74D),
+    Color(0xFF4DB6AC),
+    Color(0xFFF06292),
+    Color(0xFF81C784),
+    Color(0xFFBCAAA4)
+)
+
 @Composable
-fun compareLineColor(): Color =
-    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) CompareColorDark else CompareColorLight
+private fun isDarkChart(): Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+
+// Colour for a year on the charts: this year uses the theme colour, each previous year its own fixed colour.
+@Composable
+fun chartYearColor(yearsBack: Int): Color {
+    if (yearsBack <= 0) return MaterialTheme.colorScheme.primary
+    val palette = if (isDarkChart()) YearColorsDark else YearColorsLight
+    return palette[(yearsBack - 1) % palette.size]
+}
+
+// Same colour, different shade: used for the average line drawn over a year's bars.
+private fun shade(color: Color, dark: Boolean): Color = lerp(color, if (dark) Color.White else Color.Black, 0.3f)
 
 // --- Chart content -------------------------------------------------------------------------------
 
-// The chart shown inside one History card. Handles its own loading, error and empty states so a
-// chart problem never hides the min/max summary above it.
+// One chart on the Charts tab. Handles its own loading, error and empty states.
+// compares holds earlier years as (years back, report), oldest last.
 @Composable
 fun HistoryChart(
     kind: HistoryChartKind,
     chart: ChartReport?,
-    compare: ChartReport?,
+    compares: List<Pair<Int, ChartReport>>,
     isLoading: Boolean,
     error: String?
 ) {
@@ -91,7 +120,8 @@ fun HistoryChart(
             ChartMessage("Chart unavailable: $error")
         }
         chart.points.isEmpty() -> ChartMessage("No chart data for this period.")
-        else -> HistoryChartContent(kind, chart, compare)
+        // All is monthly over every year, so there is nothing to compare it with.
+        else -> HistoryChartContent(kind, chart, if (chart.granularity == "month") emptyList() else compares)
     }
 }
 
@@ -106,100 +136,41 @@ private fun ChartMessage(text: String) {
 }
 
 @Composable
-private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, compare: ChartReport?) {
-    val mainColor = MaterialTheme.colorScheme.primary
-    val compareColor = compareLineColor()
-    val axis = remember(chart) { buildChartAxis(chart) }
-    // Comparing All with itself makes no sense; the API never returns it, but guard anyway.
-    val compareReport = compare?.takeIf { chart.granularity != "month" }
-    var selectedX by remember(chart) { mutableStateOf<Float?>(null) }
-
-    val units = chart.units
-    val mainYear = chart.startDate.year.toString()
-    val compareYear = compareReport?.startDate?.year?.toString()
-
-    val lines = mutableListOf<LineSeries>()
-    val bands = mutableListOf<BandSeries>()
-    var bars: BarSeries? = null
-    val legend = mutableListOf<Pair<Color, String>>()
-
-    when (kind) {
-        HistoryChartKind.TEMPERATURE -> {
-            bands += BandSeries(
-                chart.points.mapNotNull { p ->
-                    val low = p.tempOutMin ?: return@mapNotNull null
-                    val high = p.tempOutMax ?: return@mapNotNull null
-                    BandXY(chartX(chart, p.time), low.toFloat(), high.toFloat())
-                },
-                mainColor.copy(alpha = 0.18f)
-            )
-            lines += LineSeries(xyOf(chart) { it.tempOutAvg }, mainColor)
-            if (compareReport != null) {
-                lines += LineSeries(xyOf(compareReport) { it.tempOutAvg }, compareColor)
-                legend += mainColor to "$mainYear avg"
-                legend += compareColor to compareLegend(compareYear, compareReport)
-            } else {
-                legend += mainColor to "Average (band = min to max)"
-            }
-        }
-        HistoryChartKind.RAIN -> {
-            if (compareReport != null) {
-                // Running totals read far better than paired bars when comparing years.
-                val mainTotal = cumulative(chart) { it.rain }
-                val compareTotal = cumulative(compareReport) { it.rain }
-                lines += LineSeries(mainTotal, mainColor, connectGaps = true)
-                lines += LineSeries(compareTotal, compareColor, connectGaps = true)
-                legend += mainColor to "$mainYear ${formatValue(mainTotal.lastOrNull()?.y?.toDouble() ?: 0.0, 1)} ${units.rain}"
-                legend += compareColor to if (compareReport.points.isEmpty()) {
-                    "$compareYear no data"
-                } else {
-                    "$compareYear ${formatValue(compareTotal.lastOrNull()?.y?.toDouble() ?: 0.0, 1)} ${units.rain}"
-                }
-            } else {
-                bars = BarSeries(xyOf(chart) { it.rain }, mainColor)
-            }
-        }
-        HistoryChartKind.WIND -> {
-            lines += LineSeries(xyOf(chart) { it.windGustMax }, compareColor.copy(alpha = 0.7f), width = 1.5.dp)
-            lines += LineSeries(xyOf(chart) { it.windSpeedAvg }, mainColor)
-            legend += mainColor to "Average"
-            legend += compareColor.copy(alpha = 0.7f) to "Gust"
-        }
-        HistoryChartKind.HUMIDITY -> {
-            lines += LineSeries(xyOf(chart) { it.humidityOutAvg }, mainColor)
-            if (compareReport != null) {
-                lines += LineSeries(xyOf(compareReport) { it.humidityOutAvg }, compareColor)
-                legend += mainColor to mainYear
-                legend += compareColor to compareLegend(compareYear, compareReport)
-            }
-        }
-        HistoryChartKind.PRESSURE -> {
-            lines += LineSeries(xyOf(chart) { it.pressureAvg }, mainColor)
-            if (compareReport != null) {
-                lines += LineSeries(xyOf(compareReport) { it.pressureAvg }, compareColor)
-                legend += mainColor to mainYear
-                legend += compareColor to compareLegend(compareYear, compareReport)
-            }
-        }
+private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, compares: List<Pair<Int, ChartReport>>) {
+    val dark = isDarkChart()
+    val colors = HashMap<Int, Color>()
+    colors[0] = chartYearColor(0)
+    for ((yearsBack, _) in compares) {
+        colors[yearsBack] = chartYearColor(yearsBack)
     }
+    val accent = chartYearColor(1)
+    val spec = buildChartSpec(kind, chart, compares, colors, accent, dark)
+    var selectedX by remember(chart, kind) { mutableStateOf<Float?>(null) }
 
     Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-        if (legend.isNotEmpty()) {
-            ChartLegend(legend)
+        if (spec.legend.isNotEmpty()) {
+            ChartLegend(spec.legend)
             Spacer(modifier = Modifier.height(4.dp))
         }
         SimpleChart(
-            xRange = axis.range,
-            xLabels = axis.labels,
-            lines = lines,
-            bands = bands,
-            bars = bars,
+            xRange = spec.axis.range,
+            xLabels = spec.axis.labels,
+            lines = spec.lines,
+            bands = spec.bands,
+            bars = spec.bars,
             selectedX = selectedX,
             onSelectX = { selectedX = it }
         )
-        val marker = selectedX?.let { markerText(kind, chart, compareReport, it) }
+        spec.footer?.let { footer ->
+            Text(
+                text = footer,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
         Text(
-            text = marker ?: "Tap the chart for values",
+            text = selectedX?.let { spec.marker(it) } ?: "Tap the chart for values",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp)
@@ -207,12 +178,14 @@ private fun HistoryChartContent(kind: HistoryChartKind, chart: ChartReport, comp
     }
 }
 
-private fun compareLegend(year: String?, report: ChartReport): String =
-    if (report.points.isEmpty()) "$year no data" else "$year avg"
-
+// A small coloured line and label per item, wrapping onto more rows when needed.
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChartLegend(items: List<Pair<Color, String>>) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun ChartLegend(items: List<Pair<Color, String>>) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
         items.forEach { (color, label) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -231,65 +204,284 @@ private fun ChartLegend(items: List<Pair<Color, String>>) {
     }
 }
 
-// Text for the tapped bucket, e.g. "Tue 3 pm: 21.4 °C (18.0 to 24.9) · 2025: 19.8 °C".
-private fun markerText(kind: HistoryChartKind, chart: ChartReport, compare: ChartReport?, x: Float): String {
-    val time = chartTime(chart, x)
-    val label = formatMarkerTime(chart, time)
-    val main = pointAt(chart, x)
-    val other = compare?.let { pointAt(it, x) }
-    val otherYear = compare?.startDate?.year
-    val units = chart.units
-    val temp = "°${units.temperature}"
+// Everything one chart draws, plus the text shown when a point is tapped.
+private class ChartSpec(
+    val axis: ChartAxis,
+    val lines: List<LineSeries> = emptyList(),
+    val bands: List<BandSeries> = emptyList(),
+    val bars: List<BarSeries> = emptyList(),
+    val legend: List<Pair<Color, String>> = emptyList(),
+    val footer: String? = null,
+    val marker: (Float) -> String
+)
 
-    val body = when (kind) {
+private fun buildChartSpec(
+    kind: HistoryChartKind,
+    chart: ChartReport,
+    compares: List<Pair<Int, ChartReport>>,
+    colors: Map<Int, Color>,
+    accent: Color,
+    dark: Boolean
+): ChartSpec {
+    val years = listOf(0 to chart) + compares
+    val comparing = compares.isNotEmpty()
+    val units = chart.units
+    val mainColor = colors[0] ?: accent
+    val colorOf = { yearsBack: Int -> colors[yearsBack] ?: mainColor }
+    // Older years are drawn first so this year's line sits on top.
+    val drawOrder = years.asReversed()
+    val axis = buildChartAxis(chart)
+    val timeLabel = { x: Float -> formatMarkerTime(chart, chartTime(chart, x)) }
+
+    fun linesOf(value: (ChartPoint) -> Double?) =
+        drawOrder.map { (yearsBack, report) -> LineSeries(xyOf(report, value), colorOf(yearsBack)) }
+
+    return when (kind) {
         HistoryChartKind.TEMPERATURE -> {
-            val mainText = main?.let { p ->
-                val avg = p.tempOutAvg ?: return@let null
-                val low = p.tempOutMin
-                val high = p.tempOutMax
-                val range = if (low != null && high != null) {
-                    " (${formatValue(low, 1)} to ${formatValue(high, 1)})"
-                } else {
-                    ""
+            val temp = "°${units.temperature}"
+            ChartSpec(
+                axis = axis,
+                bands = listOf(
+                    BandSeries(
+                        chart.points.mapNotNull { p ->
+                            val low = p.tempOutMin ?: return@mapNotNull null
+                            val high = p.tempOutMax ?: return@mapNotNull null
+                            BandXY(chartX(chart, p.time), low.toFloat(), high.toFloat())
+                        },
+                        mainColor.copy(alpha = 0.18f)
+                    )
+                ),
+                lines = linesOf { it.tempOutAvg },
+                legend = if (comparing) emptyList() else listOf(mainColor to "Average (band = min to max)"),
+                marker = { x ->
+                    val body = if (comparing) {
+                        yearValues(years, x) { p -> p.tempOutAvg?.let { "${formatValue(it, 1)} $temp" } }
+                    } else {
+                        pointAt(chart, x)?.let { p ->
+                            val avg = p.tempOutAvg ?: return@let null
+                            val low = p.tempOutMin
+                            val high = p.tempOutMax
+                            val range = if (low != null && high != null) {
+                                " (${formatValue(low, 1)} to ${formatValue(high, 1)})"
+                            } else {
+                                ""
+                            }
+                            "${formatValue(avg, 1)} $temp$range"
+                        } ?: "no data"
+                    }
+                    "${timeLabel(x)}: $body"
                 }
-                "${formatValue(avg, 1)} $temp$range"
+            )
+        }
+        HistoryChartKind.RAIN -> rainBarsSpec(chart, years, colorOf, dark)
+        HistoryChartKind.RAIN_TOTAL -> {
+            val totals = years.map { (yearsBack, report) -> Triple(yearsBack, report, cumulative(report) { it.rain }) }
+            ChartSpec(
+                axis = axis,
+                lines = totals.asReversed().map { (yearsBack, _, points) ->
+                    LineSeries(points, colorOf(yearsBack), connectGaps = true)
+                },
+                footer = "Total: " + totals.joinToString(" · ") { (_, report, points) ->
+                    val total = points.lastOrNull()?.y?.toDouble()
+                    "${report.startDate.year} " + if (total == null) "no data" else "${formatValue(total, 1)} ${units.rain}"
+                },
+                marker = { x ->
+                    val body = years.joinToString(" · ") { (_, report) ->
+                        val total = formatValue(totalUpTo(report, x) { it.rain }, 1)
+                        if (comparing) "${report.startDate.year} $total ${units.rain}" else "$total ${units.rain}"
+                    }
+                    "${timeLabel(x)}: $body so far"
+                }
+            )
+        }
+        HistoryChartKind.WIND -> {
+            val gustColor = accent.copy(alpha = 0.7f)
+            ChartSpec(
+                axis = axis,
+                lines = listOf(
+                    LineSeries(xyOf(chart) { it.windGustMax }, gustColor, width = 1.5.dp),
+                    LineSeries(xyOf(chart) { it.windSpeedAvg }, mainColor)
+                ),
+                legend = listOf(mainColor to "Average", gustColor to "Gust"),
+                marker = { x ->
+                    val body = pointAt(chart, x)?.let {
+                        val avg = it.windSpeedAvg?.let { v -> "avg ${formatValue(v, 1)} ${units.wind}" }
+                        val gust = it.windGustMax?.let { v -> "gust ${formatValue(v, 1)} ${units.wind}" }
+                        listOfNotNull(avg, gust).joinToString(", ").ifBlank { null }
+                    } ?: "no data"
+                    "${timeLabel(x)}: $body"
+                }
+            )
+        }
+        HistoryChartKind.HUMIDITY -> ChartSpec(
+            axis = axis,
+            lines = linesOf { it.humidityOutAvg },
+            marker = { x ->
+                "${timeLabel(x)}: " + perYearText(years, comparing, x) { p ->
+                    p.humidityOutAvg?.let { "${formatValue(it, 0)}%" }
+                }
             }
-            withCompare(mainText, other?.tempOutAvg?.let { "${formatValue(it, 1)} $temp" }, otherYear, compare != null)
-        }
-        HistoryChartKind.RAIN -> if (compare != null) {
-            val mainTotal = totalUpTo(chart, x) { it.rain }
-            val otherTotal = totalUpTo(compare, x) { it.rain }
-            "${chart.startDate.year} ${formatValue(mainTotal, 1)} ${units.rain} · $otherYear ${formatValue(otherTotal, 1)} ${units.rain} so far"
-        } else {
-            main?.rain?.let { "${formatValue(it, 1)} ${units.rain}" } ?: "no data"
-        }
-        HistoryChartKind.WIND -> main?.let {
-            val avg = it.windSpeedAvg?.let { v -> "avg ${formatValue(v, 1)} ${units.wind}" }
-            val gust = it.windGustMax?.let { v -> "gust ${formatValue(v, 1)} ${units.wind}" }
-            listOfNotNull(avg, gust).joinToString(", ").ifBlank { null }
-        } ?: "no data"
-        HistoryChartKind.HUMIDITY -> withCompare(
-            main?.humidityOutAvg?.let { "${formatValue(it, 0)}%" },
-            other?.humidityOutAvg?.let { "${formatValue(it, 0)}%" },
-            otherYear,
-            compare != null
         )
         HistoryChartKind.PRESSURE -> {
             val decimals = if (units.pressure.equals("hPa", ignoreCase = true)) 0 else 2
-            withCompare(
-                main?.pressureAvg?.let { "${formatValue(it, decimals)} ${units.pressure}" },
-                other?.pressureAvg?.let { "${formatValue(it, decimals)} ${units.pressure}" },
-                otherYear,
-                compare != null
+            ChartSpec(
+                axis = axis,
+                lines = linesOf { it.pressureAvg },
+                marker = { x ->
+                    "${timeLabel(x)}: " + perYearText(years, comparing, x) { p ->
+                        p.pressureAvg?.let { "${formatValue(it, decimals)} ${units.pressure}" }
+                    }
+                }
             )
         }
     }
-    return "$label: $body"
 }
 
-private fun withCompare(main: String?, other: String?, otherYear: Int?, comparing: Boolean): String {
-    val mainText = main ?: "no data"
-    return if (comparing) "$mainText · $otherYear: ${other ?: "no data"}" else mainText
+// Rain totals per bucket, years side by side, with each year's three-bar average drawn over its bars.
+private fun rainBarsSpec(
+    chart: ChartReport,
+    years: List<Pair<Int, ChartReport>>,
+    colorOf: (Int) -> Color,
+    dark: Boolean
+): ChartSpec {
+    val bucket = rainBucket(chart)
+    val units = chart.units
+    val perYear = years.map { (yearsBack, report) -> Triple(yearsBack, report, rainBuckets(report, bucket)) }
+    val averages = perYear.map { (_, _, buckets) -> movingAverage(buckets) }
+    val barColor = { yearsBack: Int -> colorOf(yearsBack).copy(alpha = 0.55f) }
+    val lineColor = { yearsBack: Int -> shade(colorOf(yearsBack), dark) }
+
+    fun valueAt(buckets: List<ChartXY>, x: Float): Float? = buckets.firstOrNull { it.x == x }?.y
+    fun rain(value: Float) = "${formatValue(value.toDouble(), 1)} ${units.rain}"
+
+    return ChartSpec(
+        axis = bucketAxis(chart, bucket, perYear.first().third),
+        bars = perYear.map { (yearsBack, _, buckets) -> BarSeries(buckets, barColor(yearsBack)) },
+        lines = perYear.indices.reversed().map { i -> LineSeries(averages[i], lineColor(perYear[i].first)) },
+        legend = listOf(barColor(0) to "Rain", lineColor(0) to "Average of 3 bars"),
+        marker = { x ->
+            val snapped = x.roundToInt().toFloat()
+            val body = if (perYear.size == 1) {
+                valueAt(perYear[0].third, snapped)?.let { value ->
+                    val average = valueAt(averages[0], snapped)
+                    rain(value) + (average?.let { " (average ${rain(it)})" } ?: "")
+                } ?: "no data"
+            } else {
+                perYear.joinToString(" · ") { (_, report, buckets) ->
+                    "${report.startDate.year} ${valueAt(buckets, snapped)?.let { rain(it) } ?: "no data"}"
+                }
+            }
+            "${formatBucketTime(chart, bucket, snapped)}: $body"
+        }
+    )
+}
+
+private fun yearValues(years: List<Pair<Int, ChartReport>>, x: Float, value: (ChartPoint) -> String?): String =
+    years.joinToString(" · ") { (_, report) ->
+        "${report.startDate.year} ${pointAt(report, x)?.let(value) ?: "no data"}"
+    }
+
+private fun perYearText(
+    years: List<Pair<Int, ChartReport>>,
+    comparing: Boolean,
+    x: Float,
+    value: (ChartPoint) -> String?
+): String = if (comparing) {
+    yearValues(years, x, value)
+} else {
+    pointAt(years.first().second, x)?.let(value) ?: "no data"
+}
+
+// --- Rain buckets --------------------------------------------------------------------------------
+
+// Bar size for the rain chart: Day = hours, Week = days, Month = days, Year = months, All = years.
+private enum class RainBucket { HOUR, DAY, MONTH, YEAR }
+
+private fun rainBucket(report: ChartReport): RainBucket = when (report.granularity) {
+    "hour" -> if (ChronoUnit.HOURS.between(report.startDate, report.endDate) <= 24) RainBucket.HOUR else RainBucket.DAY
+    "month" -> RainBucket.YEAR
+    else -> if (ChronoUnit.DAYS.between(report.startDate.toLocalDate(), report.endDate.toLocalDate()) <= 31) {
+        RainBucket.DAY
+    } else {
+        RainBucket.MONTH
+    }
+}
+
+// Position of a bucket from the period start, so the same month (or day) lines up across years.
+private fun bucketIndex(report: ChartReport, bucket: RainBucket, time: LocalDateTime): Int {
+    val start = report.startDate
+    return when (bucket) {
+        RainBucket.HOUR -> ChronoUnit.HOURS.between(start, time).toInt()
+        RainBucket.DAY -> ChronoUnit.DAYS.between(start.toLocalDate(), time.toLocalDate()).toInt()
+        RainBucket.MONTH -> ChronoUnit.MONTHS.between(YearMonth.from(start), YearMonth.from(time)).toInt()
+        RainBucket.YEAR -> time.year - start.year
+    }
+}
+
+// Rain added up per bucket. A bucket with no rain readings at all (station offline) is left out
+// rather than shown as a dry zero.
+private fun rainBuckets(report: ChartReport, bucket: RainBucket): List<ChartXY> =
+    report.points
+        .groupBy { bucketIndex(report, bucket, it.time) }
+        .filterValues { points -> points.any { it.rain != null } }
+        .map { (index, points) -> ChartXY(index.toFloat(), points.sumOf { it.rain ?: 0.0 }.toFloat()) }
+        .sortedBy { it.x }
+
+// Each bar averaged with the bar either side of it (just the one neighbour at the ends or next to a gap).
+private fun movingAverage(buckets: List<ChartXY>): List<ChartXY> {
+    val byX = buckets.associate { it.x to it.y }
+    return buckets.map { bucket ->
+        val values = listOfNotNull(byX[bucket.x - 1f], bucket.y, byX[bucket.x + 1f])
+        ChartXY(bucket.x, values.average().toFloat())
+    }
+}
+
+private fun bucketAxis(report: ChartReport, bucket: RainBucket, buckets: List<ChartXY>): ChartAxis {
+    val locale = Locale.getDefault()
+    val start = report.startDate
+    return when (bucket) {
+        RainBucket.HOUR -> buildChartAxis(report)
+        RainBucket.DAY -> if (report.granularity == "hour") {
+            val days = ChronoUnit.DAYS.between(start.toLocalDate(), report.endDate.toLocalDate()).toInt().coerceAtLeast(1)
+            ChartAxis(
+                -0.5f..(days - 0.5f),
+                (0 until days).map { day ->
+                    day.toFloat() to start.plusDays(day.toLong()).dayOfWeek.getDisplayName(TextStyle.SHORT, locale)
+                }
+            )
+        } else {
+            buildChartAxis(report)
+        }
+        RainBucket.MONTH -> ChartAxis(
+            -0.5f..11.5f,
+            (0..11).map { month ->
+                month.toFloat() to start.plusMonths(month.toLong()).month.getDisplayName(TextStyle.NARROW, locale)
+            }
+        )
+        RainBucket.YEAR -> {
+            val minX = buckets.minOfOrNull { it.x } ?: 0f
+            val maxX = buckets.maxOfOrNull { it.x } ?: 0f
+            val count = (maxX - minX).toInt() + 1
+            val stride = max(1, ceil(count / 5.0).toInt())
+            val labels = (0 until count step stride).map { offset ->
+                (minX + offset) to (start.year + minX.toInt() + offset).toString()
+            }
+            ChartAxis((minX - 0.5f)..(maxX + 0.5f), labels)
+        }
+    }
+}
+
+private fun formatBucketTime(report: ChartReport, bucket: RainBucket, x: Float): String {
+    val steps = x.roundToInt().toLong()
+    val start = report.startDate
+    fun format(time: LocalDateTime, pattern: String) =
+        time.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+    return when (bucket) {
+        RainBucket.HOUR -> format(start.plusHours(steps), "h a")
+        RainBucket.DAY -> format(start.plusDays(steps), if (report.granularity == "hour") "EEE d MMM" else "d MMM")
+        RainBucket.MONTH -> format(start.plusMonths(steps), "MMMM")
+        RainBucket.YEAR -> (start.year + steps).toString()
+    }
 }
 
 // --- Data helpers --------------------------------------------------------------------------------
@@ -421,13 +613,13 @@ private fun SimpleChart(
     xLabels: List<Pair<Float, String>>,
     lines: List<LineSeries>,
     bands: List<BandSeries>,
-    bars: BarSeries?,
+    bars: List<BarSeries>,
     selectedX: Float?,
     onSelectX: (Float?) -> Unit
 ) {
     val allY = lines.flatMap { line -> line.points.map { it.y } } +
         bands.flatMap { band -> band.points.flatMap { listOf(it.low, it.high) } } +
-        (bars?.points?.map { it.y } ?: emptyList())
+        bars.flatMap { series -> series.points.map { it.y } }
     if (allY.isEmpty()) {
         ChartMessage("No readings for this period.")
         return
@@ -435,10 +627,10 @@ private fun SimpleChart(
 
     var yMin = allY.min()
     var yMax = allY.max()
-    if (bars != null) yMin = min(yMin, 0f)
+    if (bars.isNotEmpty()) yMin = min(yMin, 0f)
     if (yMax - yMin < 0.001f) {
         yMax += 1f
-        if (bars == null) yMin -= 1f
+        if (bars.isEmpty()) yMin -= 1f
     }
     val ticks = remember(yMin, yMax) { niceTicks(yMin, yMax) }
     val yLow = ticks.values.first()
@@ -501,16 +693,22 @@ private fun SimpleChart(
         }
 
         clipRect(left, top, size.width - right, top + plotHeight) {
-            bars?.let { series ->
-                val barWidth = plotWidth / xSpan * 0.7f
+            if (bars.isNotEmpty()) {
+                // Each bucket's slot holds one bar per year, side by side in series order.
+                val groupWidth = plotWidth / xSpan * if (bars.size == 1) 0.7f else 0.85f
+                val barSlot = groupWidth / bars.size
+                val barWidth = if (bars.size == 1) barSlot else barSlot * 0.85f
                 val zeroY = py(0f)
-                series.points.forEach { point ->
-                    val topY = py(max(point.y, 0f))
-                    drawRect(
-                        color = series.color,
-                        topLeft = Offset(px(point.x) - barWidth / 2f, topY),
-                        size = Size(barWidth, max(zeroY - topY, 1f))
-                    )
+                bars.forEachIndexed { index, series ->
+                    series.points.forEach { point ->
+                        val topY = py(max(point.y, 0f))
+                        val barLeft = px(point.x) - groupWidth / 2f + index * barSlot + (barSlot - barWidth) / 2f
+                        drawRect(
+                            color = series.color,
+                            topLeft = Offset(barLeft, topY),
+                            size = Size(barWidth, max(zeroY - topY, 1f))
+                        )
+                    }
                 }
             }
 

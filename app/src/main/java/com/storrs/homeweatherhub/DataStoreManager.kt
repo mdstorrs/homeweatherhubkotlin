@@ -21,18 +21,20 @@ object DataStoreManager {
     private val selectedStationSettings = stringPreferencesKey("selected_station_settings")
     private val themeModeKey = stringPreferencesKey("theme_mode")
     private val measurementSystemKey = intPreferencesKey("measurement_system")
+    // Older on/off setting from when only last year could be compared; read once to carry it over.
     private val historyCompareKey = booleanPreferencesKey("history_compare_last_year")
+    private val chartCompareYearsKey = intPreferencesKey("chart_compare_years")
 
     data class AppSettings(
         val themeMode: ThemeMode = ThemeMode.SYSTEM,
         val measurementSystem: Int = 1,
-        val historyCompare: Boolean = false
+        val chartCompareYears: Int = 0
     )
 
     // Saved separately from saveAppSettings so changing theme or units never resets it.
-    suspend fun saveHistoryCompare(context: Context, enabled: Boolean) {
+    suspend fun saveChartCompareYears(context: Context, years: Int) {
         context.dataStore.edit { preferences ->
-            preferences[historyCompareKey] = enabled
+            preferences[chartCompareYearsKey] = years
         }
     }
 
@@ -51,7 +53,8 @@ object DataStoreManager {
         return AppSettings(
             themeMode = themeMode,
             measurementSystem = preferences[measurementSystemKey] ?: 1,
-            historyCompare = preferences[historyCompareKey] ?: false
+            chartCompareYears = preferences[chartCompareYearsKey]
+                ?: if (preferences[historyCompareKey] == true) 1 else 0
         )
     }
 

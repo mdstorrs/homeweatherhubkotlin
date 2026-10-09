@@ -216,12 +216,12 @@ fun MainScaffold(
                                             dateRangeLabel = uiState.chartDateRangeLabel,
                                             period = uiState.chartPeriod,
                                             nextEnabled = uiState.chartNextEnabled,
-                                            compareEnabled = uiState.chartCompare,
-                                            compareChartReport = uiState.compareChartReport,
+                                            compareYears = uiState.chartCompareYears,
+                                            compareChartReports = uiState.compareChartReports,
                                             onPrev = viewModel::chartPrev,
                                             onNext = viewModel::chartNext,
                                             onPeriodChange = viewModel::setChartPeriod,
-                                            onCompareChange = viewModel::setChartCompare,
+                                            onCompareYearsChange = viewModel::setChartCompareYears,
                                             onRefresh = viewModel::refreshCharts
                                         )
                                     }

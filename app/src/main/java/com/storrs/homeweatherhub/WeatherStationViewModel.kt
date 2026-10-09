@@ -76,9 +76,9 @@ data class WeatherStationUiState(
     val chartReport: ChartReport? = null,
     val chartLoading: Boolean = false,
     val chartError: String? = null,
-    // Same period one year earlier, drawn over the main chart when compare is on.
-    val chartCompare: Boolean = false,
-    val compareChartReport: ChartReport? = null,
+    // How many previous years to draw alongside this one, and their reports keyed by years back.
+    val chartCompareYears: Int = 0,
+    val compareChartReports: Map<Int, ChartReport> = emptyMap(),
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val selectedTab: WeatherTab = WeatherTab.CURRENT,
     val measurementSystem: Int = 1,
@@ -176,7 +176,7 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
     private var currentWeatherJob: Job? = null
     private var historyJob: Job? = null
     private var chartJob: Job? = null
-    private var compareChartJob: Job? = null
+    private val compareChartJobs = mutableListOf<Job>()
     private var stationsJob: Job? = null
     private var searchJob: Job? = null
     private var lastCurrentWeatherLoadMillis = 0L
@@ -198,7 +198,7 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             _uiState.value = _uiState.value.copy(
                 themeMode = appSettings.themeMode,
                 measurementSystem = appSettings.measurementSystem,
-                chartCompare = appSettings.historyCompare
+                chartCompareYears = appSettings.chartCompareYears
             )
 
             val savedStation = DataStoreManager.loadSelectedStation(context)
@@ -228,7 +228,7 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             historyError = null,
             chartReport = null,
             chartError = null,
-            compareChartReport = null
+            compareChartReports = emptyMap()
         )
         viewModelScope.launch {
             val context = getApplication<Application>().applicationContext
@@ -316,7 +316,7 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
             loadCharts(station, _uiState.value.chartPeriod, _uiState.value.chartStartDate)
         } else {
             // Charts load when their tab is opened; drop the old units so they reload then.
-            _uiState.value = _uiState.value.copy(chartReport = null, chartError = null, compareChartReport = null)
+            _uiState.value = _uiState.value.copy(chartReport = null, chartError = null, compareChartReports = emptyMap())
         }
     }
 
@@ -617,15 +617,17 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         loadCharts(station, state.chartPeriod, state.chartStartDate, keepExisting = true)
     }
 
-    fun setChartCompare(enabled: Boolean) {
-        _uiState.value = _uiState.value.copy(chartCompare = enabled)
+    fun setChartCompareYears(years: Int) {
+        val clamped = years.coerceIn(0, MaxCompareYears)
+        _uiState.value = _uiState.value.copy(chartCompareYears = clamped)
         viewModelScope.launch {
             val context = getApplication<Application>().applicationContext
-            DataStoreManager.saveHistoryCompare(context, enabled)
+            DataStoreManager.saveChartCompareYears(context, clamped)
         }
         val state = _uiState.value
         val stationId = state.selectedStation?.id?.toIntOrNull() ?: return
-        loadCompareChart(stationId, state.chartPeriod, state.chartStartDate, keepExisting = false)
+        // Keep years already loaded (e.g. going from 2 to 3 only adds one); the reload replaces them.
+        loadCompareCharts(stationId, state.chartPeriod, state.chartStartDate, keepExisting = true)
     }
 
     private fun loadCharts(
@@ -644,12 +646,12 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
                 chartReport = null,
                 chartLoading = false,
                 chartError = "Invalid station id",
-                compareChartReport = null
+                compareChartReports = emptyMap()
             )
             return
         }
         loadChart(stationId, period, startDate, keepExisting)
-        loadCompareChart(stationId, period, startDate, keepExisting)
+        loadCompareCharts(stationId, period, startDate, keepExisting)
     }
 
     private fun loadChart(stationId: Int, period: HistoryPeriod, startDate: LocalDate, keepExisting: Boolean) {
@@ -679,29 +681,43 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    // Loads the same period one year earlier. The API snaps the date to the start of its period
-    // (e.g. the Monday of the week), so this-year and last-year buckets line up by position.
-    private fun loadCompareChart(stationId: Int, period: HistoryPeriod, startDate: LocalDate, keepExisting: Boolean) {
-        compareChartJob?.cancel()
-        if (!_uiState.value.chartCompare || period == HistoryPeriod.ALL) {
-            _uiState.value = _uiState.value.copy(compareChartReport = null)
+    // Loads the same period 1..N years earlier, all at once. The API snaps each date to the start of
+    // its period (e.g. the Monday of the week), so the years' buckets line up by position.
+    private fun loadCompareCharts(stationId: Int, period: HistoryPeriod, startDate: LocalDate, keepExisting: Boolean) {
+        compareChartJobs.forEach { it.cancel() }
+        compareChartJobs.clear()
+        val years = _uiState.value.chartCompareYears
+        if (years <= 0 || period == HistoryPeriod.ALL) {
+            _uiState.value = _uiState.value.copy(compareChartReports = emptyMap())
             return
         }
-        if (!keepExisting) {
-            _uiState.value = _uiState.value.copy(compareChartReport = null)
-        }
+        // Drop years no longer asked for; keep the rest on screen while a refresh reloads them.
+        _uiState.value = _uiState.value.copy(
+            compareChartReports = if (keepExisting) {
+                _uiState.value.compareChartReports.filterKeys { it <= years }
+            } else {
+                emptyMap()
+            }
+        )
         val measurement = _uiState.value.measurementSystem
-        compareChartJob = viewModelScope.launch {
-            val result = WeatherStationRepository.fetchChart(
-                stationId = stationId,
-                period = period.apiValue,
-                startDate = startDate.minusYears(1).format(DateTimeFormatter.ISO_LOCAL_DATE),
-                measurement = measurement
-            )
-            // A failed or empty comparison just leaves that series off the chart.
-            _uiState.value = _uiState.value.copy(
-                compareChartReport = if (result.success) result.report else null
-            )
+        for (yearsBack in 1..years) {
+            compareChartJobs += viewModelScope.launch {
+                val result = WeatherStationRepository.fetchChart(
+                    stationId = stationId,
+                    period = period.apiValue,
+                    startDate = startDate.minusYears(yearsBack.toLong()).format(DateTimeFormatter.ISO_LOCAL_DATE),
+                    measurement = measurement
+                )
+                // A failed year is just left off the charts; each year appears as soon as it arrives.
+                val current = _uiState.value.compareChartReports
+                _uiState.value = _uiState.value.copy(
+                    compareChartReports = if (result.success && result.report != null) {
+                        current + (yearsBack to result.report)
+                    } else {
+                        current - yearsBack
+                    }
+                )
+            }
         }
     }
 
