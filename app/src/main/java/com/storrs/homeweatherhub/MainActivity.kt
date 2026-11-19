@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import com.storrs.homeweatherhub.live.LiveWeatherUpdater
 import com.storrs.homeweatherhub.ui.theme.HomeWeatherHubTheme
 import kotlinx.coroutines.launch
 
@@ -33,6 +34,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Background refresh for the home screen widget and live wallpaper (every 15 minutes; kept if already set).
+        LiveWeatherUpdater.schedule(this)
         setContent {
             val uiState by viewModel.uiState.collectAsState()
             HomeWeatherHubTheme(themeMode = uiState.themeMode) {

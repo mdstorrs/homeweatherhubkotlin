@@ -3,6 +3,7 @@ package com.storrs.homeweatherhub
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.storrs.homeweatherhub.live.LiveWeatherUpdater
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -475,6 +476,9 @@ class WeatherStationViewModel(application: Application) : AndroidViewModel(appli
                     currentWeatherLoading = false,
                     currentWeatherError = null
                 )
+                // Keep the home screen widget and live wallpaper in step with the app (covers a new
+                // station or new units too), without them fetching it again.
+                LiveWeatherUpdater.publish(getApplication(), result.weather)
             } else {
                 // Keep the last good reading on screen; the error is shown alongside it.
                 _uiState.value = _uiState.value.copy(
