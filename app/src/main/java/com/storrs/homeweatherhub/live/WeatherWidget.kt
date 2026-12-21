@@ -35,7 +35,7 @@ import androidx.glance.text.TextStyle
 import com.storrs.homeweatherhub.MainActivity
 
 // Home screen widget: current conditions for the app's selected station.
-// Small: temperature only. Wider/taller: adds humidity, wind and today's rain.
+// Outside and inside temperatures (side by side when wide, stacked when narrow) and today's rain.
 class WeatherWidget : GlanceAppWidget() {
 
     // Lay out for the widget's actual size (a fixed set of sizes picked the small layout for a wide, short widget).
@@ -55,7 +55,7 @@ class WeatherWidget : GlanceAppWidget() {
 private fun WidgetContent(snapshot: LiveWeatherSnapshot?) {
     val size = LocalSize.current
     val wide = size.width >= 200.dp            // e.g. a full-width, one-row-high widget
-    val roomForDetails = size.height >= 130.dp
+    val roomToGrow = size.height >= 130.dp
     val tall = size.height >= 180.dp
 
     Column(
@@ -63,7 +63,7 @@ private fun WidgetContent(snapshot: LiveWeatherSnapshot?) {
             .fillMaxSize()
             .background(GlanceTheme.colors.widgetBackground)
             .cornerRadius(24.dp)
-            .padding(start = 18.dp, end = 14.dp, top = 8.dp, bottom = 8.dp)
+            .padding(start = 18.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
             .clickable(actionStartActivity<MainActivity>()),
         verticalAlignment = Alignment.Top
     ) {
@@ -97,8 +97,8 @@ private fun WidgetContent(snapshot: LiveWeatherSnapshot?) {
         val hasInside = snapshot.insideTemperature.isNotBlank()
         if (wide) {
             val tempSize = when {
-                tall -> 50.sp
-                roomForDetails -> 42.sp
+                tall -> 46.sp // 50sp clipped the rain line on a 4x2 widget
+                roomToGrow -> 42.sp
                 else -> 34.sp // one row high
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -108,49 +108,39 @@ private fun WidgetContent(snapshot: LiveWeatherSnapshot?) {
                     TemperatureLine("In", snapshot.insideTemperature, snapshot.unit, tempSize)
                 }
             }
-            if (roomForDetails) Detail("Humidity", "${snapshot.humidity}   Rain ${snapshot.rainToday}")
-            if (tall) Detail("Wind", "${snapshot.windDirection} ${snapshot.windSpeed}".trim())
         } else {
             val tempSize = if (tall) 32.sp else 26.sp
             TemperatureLine("Out", snapshot.temperature, snapshot.unit, tempSize)
             if (hasInside) TemperatureLine("In", snapshot.insideTemperature, snapshot.unit, tempSize)
-            if (tall) {
-                Detail("Humidity", snapshot.humidity)
-                Detail("Rain", snapshot.rainToday)
-            }
         }
 
+        // Today's rain. Shown in the error colour if the station is offline or the last refresh failed.
         Text(
-            text = snapshot.error?.let { "Couldn't update. ${snapshot.ageText()}" } ?: snapshot.ageText(),
+            text = "Rain today ${snapshot.rainToday}",
             maxLines = 1,
             style = TextStyle(
                 color = if (offline || snapshot.error != null) GlanceTheme.colors.error else GlanceTheme.colors.onSurfaceVariant,
-                fontSize = 11.sp
+                fontSize = 12.sp
             )
         )
     }
 }
 
-// A temperature with a short label after it ("24.1°C  Out").
+// A temperature with a half-size unit and a short label after it ("24.1°C  Out").
 @Composable
 private fun TemperatureLine(label: String, value: String, unit: String, size: TextUnit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(text = "$value°$unit", style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = size))
+        Text(text = "$value°", style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = size))
+        Text(
+            text = unit,
+            style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = size * 0.5f)
+        )
         Text(
             text = label,
             style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 11.sp),
             modifier = GlanceModifier.padding(start = 6.dp)
         )
     }
-}
-
-@Composable
-private fun Detail(label: String, value: String) {
-    Text(
-        text = "$label  $value",
-        maxLines = 1,
-        style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp)
-    )
 }
 
 // The ↻ button: fetch now instead of waiting for the next 15-minute refresh.
